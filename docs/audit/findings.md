@@ -1,11 +1,18 @@
-# Audit findings (working file — synthesis in progress)
+# Audit findings
 
 ## Status
 
-Synthesis in progress (started 2026-11-09, server restart; resumed same day).
-Per-file lead verification runs one task at a time on the egpu reviewer; this
-file is the accumulator. Finding numbers are provisional until the final
-dedup pass.
+Complete (started 2026-11-09, server restart; resumed same day; step 3
+ordering walks done 2026-11-14; step 7 — final numbering + commit — closed
+this pass). All seven steps of the plan in notes.md are done.
+
+Citation bases: the A/Q/D/S/W/X/I rows cite the audit base `main @ 6531f32`
+(see Inputs below); the step-3 rows (O1, Q7, Q8) and the Target-1/2/3
+Ruled-out blocks cite the current tree `main @ 2b0fac5` — code-identical to
+the deployed `dc64194` (the one newer commit is audit docs only). A1, A2,
+A3, A4 and Q1 were resolved in the current tree by the fix programme
+(PR #24 / PR #25); those rows are kept as filed at the audit base, without
+per-row annotations.
 
 Inputs: Qwen inventory passes p1–p6 over the 33 substantive `pal/**/*.py` files
 plus the p6 config surface (`docs/audit/qwen/out/`, 167 pass outputs, 1345 real
@@ -22,14 +29,15 @@ bump + phase 6 Task 7/Q18). Repo-vs-deployed drift is an input, not noise.
 |---|---|---|---|
 | A1 | Unguarded `client.send()` in the batch-fallback button path: `send_choice` (`discord_interactions.py:749–752`) is called from `BatchFallbackView._on_retry/_on_main/_on_skip` (`:463–479`) with no try/except anywhere on the path. If the send raises, the decision never reaches the backend, the flow waits for it forever, and the `edit_message` confirmation never runs (discord.py's handler answers the user with a generic error). The same author wraps the analogous best-effort skip send in the same function (`:766–773`) and the standard proposal path wraps its send in `discord_adapter.py` — the button path is the outlier. Mitigating: a raised `client.send` means the processor's backend connection is already broken (session dead, re-click re-attempts the send), so marginal impact is small. | `pal/discord_interactions.py:463–479, 749–752` | Low |
 | A2 | Unbounded `await proposal.event.wait()` on the batch-fallback proposal (`commands/domain.py:166`). The event is set only by `ApprovalRegistry.approve/decline` (agent_core/approval_registry.py:143–157) or `expire_stale()` (:167–173); `expire_stale` has no background sweeper — it runs only lazily from six proposal tools (tools/research.py:136, compile.py:106, reorg.py:124,218, consolidate.py:95, url_fix.py:102, promote_synthesis.py:129), and `create_proposal` does not sweep. The Discord side never resolves it either: `BatchFallbackView`'s 300 s discord timeout only disables buttons, and `_schedule_button_expiry` (discord_interactions.py:581–592) just pops `active_proposals` and edits the message to "Proposal expired." — no decision sent, event never set. If the user never clicks, the import generator stays suspended at :166 indefinitely (open PyMuPDF `doc` held; `finally: doc.close()` at :247 never runs) and the import never completes or reports. Second site: `pal/categorizer.py:188` — the categorizer's own batch-fallback path (`_handle_batch_unavailable`) performs the identical unbounded `await proposal.event.wait()` (no timeout, no expires_at check, no expire_stale afterwards); there, a non-response hangs the enclosing compile/promote tool call indefinitely. Mitigation: the daemon spawns a task per message (agent_core/daemon.py:119–126), so the session is not deadlocked — other commands run, and any of the six tools eventually unblocks it. Note the interaction with A1: this is the backend half of the same flow A1's button path feeds. | `pal/commands/domain.py:166` + `pal/categorizer.py:188` (both unbounded batch-fallback waits) (+ agent_core/approval_registry.py:143–173, pal/discord_interactions.py:435–437, 581–592) | Medium |
+| A3 | `/model default` mutates shared `inference.default_model` with no synchronization (`commands/domain.py:604`). `default_model` is a plain attribute on the shared agent-core client, read on every completion (`resolved_model = model or self.default_model`, agent_core/inference.py:240,304). The daemon runs each message in its own task (agent_core/daemon.py:119–126), so `/model default` (or `/model <name>` via `_dispatch_model_command`, :611) issued while a chat turn is in flight switches the default under that turn; later completions in the turn pick up the new model. No lock, no per-turn snapshot. Benign single-user system; impact is a mid-turn model switch. The only true cross-task state write in the file. | `pal/commands/domain.py:604` | Low |
 | A4 | Four unguarded fire-and-forget learning-scan tasks (`agent.py:491, 524, 578, 594`): `handle_chat` spawns `asyncio.create_task(self.scanner.maybe_scan(...))` with no retained reference and no done-callback (comment: "fire-and-forget"). `maybe_scan` (agent_core/learning_scanner.py:215–250) is not internally guarded — its `extract_candidate` step explicitly lets "other exceptions propagate to the caller" (:91; it catches only `BatchUnavailableError`/`TimeoutError`), and `self.emit(msg)` (:250) writes to the socket. The daemon's `_run_handler` catch (agent_core/daemon.py:167–172) covers only the handler coroutine, not tasks it spawns — so scan failures become un-retrieved task exceptions (at best a bare GC-time "never retrieved" warning, no channel/turn context) and the learning feature fails silently per turn. Background feature, no corruption — Low. | `pal/agent.py:491, 524, 578, 594` | Low |
 | A5 | `ConnectionError` from a daemon disconnect mid-command escapes the REPL's command handler uncaught: `client.command_stream` breaks silently on EOF (agent_core/client.py:148–149), so `_run_command` reaches `raise ConnectionError("Connection closed")` (`pal/cli.py:287`); the handler at cli.py:347 catches only `RuntimeError` — raised by the ErrorMessage path at :283, a sibling class, not a superclass — and `main()` (:563–565) is a bare `asyncio.run(run_repl())`. A daemon restart/OOM/kill during a long command (e.g. a multi-minute PDF import) prints a traceback and exits the REPL, losing the in-flight result from the user's view. The author's intent was an in-REPL friendly error (the RuntimeError path is handled at :347); the ConnectionError sibling is simply missing from the tuple. Quiet cousin on the chat path (not filed separately): `client.chat` also breaks silently on EOF (client.py:100–101), so a mid-chat disconnect shows nothing at all. Mitigating: single-user interactive client, no corruption, relaunch recovers. | `pal/cli.py:287, 347` (+ agent_core/client.py:100–101, 148–149) | Medium |
-| A3 | `/model default` mutates shared `inference.default_model` with no synchronization (`commands/domain.py:604`). `default_model` is a plain attribute on the shared agent-core client, read on every completion (`resolved_model = model or self.default_model`, agent_core/inference.py:240,304). The daemon runs each message in its own task (agent_core/daemon.py:119–126), so `/model default` (or `/model <name>` via `_dispatch_model_command`, :611) issued while a chat turn is in flight switches the default under that turn; later completions in the turn pick up the new model. No lock, no per-turn snapshot. Benign single-user system; impact is a mid-turn model switch. The only true cross-task state write in the file. | `pal/commands/domain.py:604` | Low |
 
 ## O — ordering
 
 | # | Finding | Where | Severity |
 |---|---|---|---|
+| O1 | Cross-connection misroute of learning-scan proposals via the singleton emit rebind: `handle_chat` captures `writer = ctx.writer` (agent.py:440) and rebinds the shared `LearningScanner.emit` (and `Researcher.on_progress`) to per-turn closures over that writer (:447–469, rebound at :471–472); the four `maybe_scan` tasks are fire-and-forget (:514, :550, :607, :625) and outlive the turn that spawned them, suspended at the extractor LLM call (learning_scanner.py:229; 15 s timeout, agent.py:308–313). The daemon runs each chat/command message in its own task with no cross-connection serialization (agent_core/daemon.py:118–127), and CLI and Discord are both socket clients of the one daemon, so two connections share one `PALAgent` and one scanner (agent.py:318–322). Numbered sequence: (1) connection A's turn rebinds `emit` to A's writer and spawns scan task A; task A suspends at the extractor (:229); (2) a message on connection B starts turn B, which rebinds the same `emit` to B's writer; (3) task A resumes — the check-then-set on `_pending_id` is atomic (learning_scanner.py:244–250, no await after the extractor) and its `self.emit(msg)` (:250) now runs B's closure, delivering a candidate mined from A's history to B's socket; (4) the user approves on B and the response routes through the shared `take_pending` (agent.py:355–367), committing A's lesson to the shared learning vault. Same class for `on_progress` (:471) and `_drain_queue` (learning_scanner.py:207–213). Single user: the candidate is still a proposal — commit requires an explicit approve — so the impact is a prompt surfacing on the wrong client and the drain queue cross-firing between that user's connections — Low. | `pal/agent.py:440, 447–472, 514, 550, 607, 625` (+ agent_core/learning_scanner.py:207–213, 229, 244–250; agent_core/daemon.py:118–127) | Low |
 
 ## Q — QoL and stability
 
@@ -41,6 +49,8 @@ bump + phase 6 Task 7/Q18). Repo-vs-deployed drift is an input, not noise.
 | Q4 | `ProposeReorg.run`'s `except Exception: references_preview = 0` (tools/reorg.py:95–98) around `count_references` has no log: on failure the `ReorgProposalMessage` shown to the user (:109–114) claims 0 references from other files, which may be false, and the user approves/declines against wrong information. The trigger is a rare backstop — `count_references` (pal/reorg.py:163–166) already absorbs per-file OSErrors — but when it fires it is invisible in both the approval UI and the logs. Execution re-validates (tools/reorg.py:286), so the ops themselves are safe; impact is the misleading preview only. Improvement: log a warning and surface an error/unknown marker in the preview instead of a silent 0 — Low. | `pal/tools/reorg.py:95–98` |
 | Q5 | `_fetch_and_save`'s vault writes sit outside its guard: the try/except (researcher.py:132–149) wraps only `fetcher.fetch`, while `raw_dir.mkdir` (:167) and `raw_path.write_text` (:179) are outside it, and neither `asyncio.gather` (:227) nor the sequential topic loop in `_research_one`/`research_topics` (:263) has a try — so an OSError on the vault filesystem (disk full, read-only) mid-run escapes the fetch task, aborts all remaining topics in the call, and discards the in-progress `ResearchReport` (no partial report; earlier topics' completed summaries are not aggregated). The tool executor contains the escape into `Error in research_topic: {exc}` (agent_core/tools/executor.py:130–131), so the session survives with an opaque one-line error; no persistent state is damaged (fetched files and completed summaries stay valid on disk, each summary write reindexes itself, re-run is clean — URL-dedup set resets at :252, filenames embed content_hash). Note: `asyncio.gather` does not cancel the sibling fetch tasks — they keep running in the background, orphaned. Improvement: move the mkdir/write into the per-source try (return `SourceResult(status="save_failed")`) or wrap the per-topic call to append a flagged result and continue — Low (subagent filed [A][Medium]; synthesis reclassified). | `pal/researcher.py:167,179,227,263` |
 | Q6 | `AddLearning.run`'s bookkeeping commit sits outside the guard: the try (tools/scratch.py:120–123) wraps only `learning.add`, and `ctx.agent.wiki.git_commit(f"learn: add {slug}")` (:124) runs after it — if the commit subprocess raises (check=True, wiki.py:183–203) the learning file is already on disk but the escape reaches the executor as a bare `Error in add_learning: {exc}` (agent_core/tools/executor.py:127–131), so the LLM sees an error instead of the JSON `{slug, title}` success and has no ground-truth field to consult (unlike the consolidator outcome, which carries `vault_exists`). The uncommitted file self-heals: any later `git_commit` does a whole-tree `git add .` (wiki.py:183–187) and the scratchpad callback commits are whole-tree too (agent.py:314–315 → wiki.git_commit). Improvement: move the commit inside the try (log + continue on failure) so the success JSON is still returned — Low. | `pal/tools/scratch.py:124` |
+| Q7 | The batch-fallback message never gets an "expired" edit: 300 s view timeout vs the 15-minute registry window. `BatchFallbackView` is built with `timeout=300` (discord_interactions.py:439) while the registry proposal lives 15 min (agent_core/approval_registry.py:22, :125). The standard proposal path schedules `_schedule_button_expiry` (:612–623, called from `_post_proposal` :665), which pops `active_proposals` and edits the message to "Proposal expired." — but `_handle_batch_fallback_proposal` (:769–810) bypasses it entirely and never registers in `active_proposals`, so after discord.py's `_dispatch_timeout` removes the view from the store (view.py:611–620, `store.remove_view` at :616) the three buttons look live for up to ~13.5 minutes more, and every click is silently discarded by the bot (no item in the store → `return`, view.py:1076–1077; the user `on_interaction` hook also returns on the unparseable random custom_id, discord_interactions.py:860–875, discord_adapter.py:187–190 — the buttons carry no custom_id, so discord.py auto-assigns one, button.py:130–133). The user gets Discord's own failed-interaction error, not feedback from PAL; the daemon-side bounded wait (A2 — fixed in the current tree) eventually expires the proposal to its default outcome. Improvement: give the batch-fallback path the same expiry edit (or extend the view timeout to the registry window). | `pal/discord_interactions.py:439, 612–623, 665, 769–810, 860–875` (+ agent_core/approval_registry.py:22, 125) |
+| Q8 | LLM-TOC detection failure silently degrades to single-file: `detect_from_llm_toc` re-raises only `BatchUnavailableError` (pdf_structure.py:283–284); every other inference failure warns and returns `None` (:285–287), `detect_chapters` falls through to `single-file` (:377), and the import reports the identical "No chapters detected; writing single file..." progress (commands/domain.py:210–216) that a genuinely chapter-less PDF produces — the reason exists only in the log. Asymmetry: `BatchUnavailableError` gets the interactive retry/main/skip proposal (domain.py:147–164). Live sharpener: with `PAL_BATCH_ENABLED=false` (D1) `batch_inference` is `None` (agent.py:225) so the import uses the main client, and a non-batch `InferenceClient` never raises `BatchUnavailableError` (gated on `is_batch`, agent_core/inference.py:178–179, :223–224; only PAL's batch client sets it, agent.py:221) — the interactive proposal flow is unreachable in the live config, and silent single-file degradation is its only live shape. Improvement: surface the failure reason in the progress line when LLM-TOC fails on a non-batch client, instead of the generic "No chapters detected". | `pal/pdf_structure.py:283–287, 377` (+ pal/commands/domain.py:147–164, 210–216; pal/agent.py:221, 225) |
 
 ## D — config and docs drift
 
@@ -84,6 +94,134 @@ bump + phase 6 Task 7/Q18). Repo-vs-deployed drift is an input, not noise.
 | I1 | Seven live vault-escape vectors on the running system, observed 2026-11-13 before the deployment update (root cause: S1). Driving both `Reorganizer` entry points over a throwaway vault containing a symlink to an outside directory: deployed `move_single` **allowed** `..` in `dst`, `..` in `src`, an absolute `dst`, a nested `_wisdom` `dst`, a symlink `dst` and a symlink `src`; deployed batch `validate_operations` returned `[]` for the symlink `dst` op and `execute_operations_async` reported `status: "ok"` while the file landed outside the vault. The deployed single-file path was *weaker* than the deployed batch path, which at least rejected `..` and absolute strings — the inverse of the repo-side picture at the time. | Both entry points driven over `tempfile` vaults against `/mnt/secondary/PAL` (never the real vault); matrix of 11 cases with positive controls. Re-run after the 21:52 update: no escapes, no entry-point disagreements, positive controls intact. | High (resolved) |
 
 ## Ruled out
+
+Step 3 ordering walks (state-writer/reader walks; see `prompt_s3_ordering_walks.md`).
+A sequence is a finding only if writable as numbered steps against cited lines;
+clean walks are ruled out with the reason. Each target's state inventory is
+reported even where clean.
+
+**Target 1 — `pal/agent.py`** (shared state: per-channel history store,
+scratchpad, `inference.default_model`, the learning-scanner singleton, the four
+`maybe_scan` fire-and-forget tasks, approval registry → target 3):
+
+- `inference.default_model` / the A3 `turn_model` pin: Ruled out. `default_model` is
+  initialised to `config.model` (agent_core/runtime.py:103–104 → inference.py:115) and the
+  **only** runtime writer is the framework `/model default` builtin, which resets it to the
+  same `config.model` (agent_core/commands/_builtin_impls.py:371); a swap (`/model <name>`)
+  deliberately does not repoint the session (:380–383). `default_model` is therefore
+  process-constant, so the A3 pin (agent.py:482, read at :496/:524/:588) already covers the
+  only value in play. The sub-pipeline inferences (compiler.py:216,665; consolidator.py:139;
+  categorizer.py:120,206,209; pdf_structure.py:282; scanner extractor agent.py:301) read
+  `default_model` unpinned at call time — but they read the same constant, so a mid-turn
+  `/model` cannot retarget them. A3's original defect (a mid-turn switch) is unreachable in
+  the current tree: PAL's own model-command writer (commands/domain.py:604/:611, A3's cite)
+  no longer exists; only the framework builtin remains and it writes back the pinned value.
+- The four `maybe_scan` fire-and-forget tasks (agent.py:514,:550,:607,:625; A4's
+  done-callback present on all): Ruled out for double-emit / lost update. `LearningScanner`
+  is a singleton shared across channels; its shared state is `_pending_id`/
+  `_pending_candidate`/`queued` (learning_scanner.py:179–181). `maybe_scan` has exactly one
+  await (the extractor, :229) and the check-then-set on `_pending_id` (:244→:248–250) runs
+  after it with no further await, so it is atomic: a second concurrent scan (same or other
+  channel) sees the first's `_pending_id` and queues (learning_scanner.py:244–246) instead of
+  emitting a second live proposal. Not a defect, noted: `is_duplicate_candidate` (:234)
+  checks only `lm.list()` (approved learnings), not pending/queued, so two concurrent scans
+  that extract the same lesson can surface it twice (pending, then drained on clear) — a
+  redundant proposal, not state corruption.
+- Learning-scanner `emit`/`on_progress` rebind (singleton scanner, per-turn
+  writer): **O1 filed** (O table). `handle_chat` captures
+  `writer = ctx.writer` (:440) and rebinds `self.scanner.emit` (:472) and
+  `self.researcher.on_progress` (:471) to closures over that writer; the
+  four fire-and-forget scan tasks (:514, :550, :607, :625) can be suspended
+  at the extractor LLM call (learning_scanner.py:229) when a second
+  connection's turn rebinds the same singleton to the new writer. The
+  post-resume `self.emit(msg)` (learning_scanner.py:244–250) is atomic —
+  which is why the double-emit walk above is clean — but it invokes
+  whichever closure is current, so a candidate mined from connection A's
+  history can be delivered to connection B's socket, and B's approval
+  commits A's lesson via the shared `take_pending` (agent.py:355–367).
+  Numbered sequence in the O1 row.
+- History append vs replay (first message to a channel after a restart): Ruled out.
+  `ChannelStore.get_or_create` holds `self._lock` for its whole body and `_replay_into` is
+  synchronous (blocking read, no await) — channels.py:48–65, :67–93 — so a message arriving
+  mid-replay blocks on the lock, then gets the already-cached conv. Every
+  `Conversation.add_*` is synchronous (list append + one-line JSONL write in `"a"` mode +
+  truncate, conversation.py:35–67, no await), so two concurrent turns on one channel append
+  atomically and the on-disk log stays one-message-per-line.
+- Per-channel scratchpad: Ruled out. `Scratchpad.append` is synchronous (read + write,
+  scratchpad.py:92–95); concurrent same-channel appends cannot interleave mid-write.
+- Approval registry writes (`handle_other`, agent.py:339–400): walked under target 3
+  (batch-fallback proposal flow), not re-ruled here.
+
+**Target 2 — `pal/discord_interactions.py` (DiscordStreamProcessor +
+BatchFallbackView) and `pal/discord_adapter.py`** (state inventory:
+`PalDiscordBot.active_proposals` dict (discord_adapter.py:105) — written by
+`_post_proposal` (discord_interactions.py:662), popped on decline
+(discord_adapter.py:260) and by the 15-minute `_expire` task
+(discord_interactions.py:618); discord.py's in-memory view store, one entry
+per posted message, removed when the view's 300 s timeout fires (view.py:611–620,
+`store.remove_view` at :616); per-turn `DiscordStreamProcessor` state
+(discord_interactions.py:608–610, one instance per `on_message`,
+discord_adapter.py:151–157); the daemon's approval registry → target 3):
+
+- Double-click / double decision: Ruled out. `approve`/`decline` early-return
+  unless `status == "pending"` (approval_registry.py:143–157), so a second
+  click is a registry no-op; `approve` never pops `active_proposals` — only
+  decline does (discord_adapter.py:259–260) — so a second approve just
+  re-sends a command the registry ignores. Residual, not filed: the
+  last-write-wins `edit_message` status text (discord_adapter.py:251–258) can
+  mislabel the effective decision if two clicks land close together —
+  cosmetic. A1's unguarded send no longer exists in the current tree:
+  `BatchFallbackView._send_and_confirm` (discord_interactions.py:467–501)
+  wraps the button path's `_send_choice` in try/except with a failure edit.
+- Click after the 300 s view timeout: Ruled out (double-dispatch refuted).
+  The three buttons carry no custom_id, so discord.py auto-assigns a random
+  one (button.py:130–133); view dispatch runs before the user
+  `on_interaction` hook (state.py:814–831: view dispatch :823, user hook
+  :831); after `_dispatch_timeout` removes the view from the store
+  (view.py:611–620), a later click finds no item and is silently discarded
+  (view.py:1076–1077) — no response, no dispatch, and the default
+  `on_timeout` is `pass` (view.py:561–566). PAL's own hook is also inert on
+  such clicks: the random custom_id fails `parse_button_custom_id`
+  (discord_interactions.py:860–875) and `on_interaction` returns silently
+  (discord_adapter.py:187–190). See Q7 for the missing "expired" edit.
+- Bot restart with a proposal in flight: Ruled out. Both `active_proposals`
+  and the discord.py view store are in-memory, so both are empty after a
+  restart; registry-backed buttons get "This proposal is no longer active."
+  (discord_adapter.py:194–198), batch-fallback buttons get Discord's own
+  failed-interaction error (the view is gone from the store), and the
+  daemon-side wait is bounded (A2 — fixed in the current tree;
+  domain.py:169–178, categorizer.py:194–198), so the import expires to its
+  default outcome at 15 min — the proposal is lost to the default, no
+  corruption.
+
+**Target 3 — the batch-fallback proposal flow** (`pal/commands/domain.py`
+import LLM-TOC site + `pal/categorizer.py::_handle_batch_unavailable`;
+client-side renderers: the CLI input loop, cli.py:516–539, and the Discord
+`BatchFallbackView`; state: the daemon's `ApprovalRegistry` singleton —
+`_proposals` + per-proposal `asyncio.Event`, 15-minute expiry
+(approval_registry.py:125, :22) — plus the two waiting daemon generators;
+cross-process state crosses only as socket messages (proposal emit /
+approval response), the registry itself lives only in the daemon process):
+
+- Unbounded wait (the A2 pattern): Ruled out in the current tree. Both sites
+  are now bounded — `wait_for(event.wait(), max(0.1, remaining))` +
+  `expire_stale()` on TimeoutError (domain.py:169–178, categorizer.py:194–198)
+  — the same pattern the six proposal tools use; A2 cites the audit base,
+  where the pattern was absent.
+- Late approve/decline after expiry: Ruled out. `expire_stale`
+  (approval_registry.py:167–173) marks the proposal `expired` and sets its
+  event; late `approve`/`decline` early-return on the pending-only guard
+  (:143–157). The CLI's `while True` input loop (cli.py:522–533) is unbounded
+  but local and user-controlled — it terminates on r/m/s/Enter (:524–532),
+  invalid input re-prompts (:533) — so it cannot hold the daemon hostage.
+- Silent single-file degradation: **Q8 filed** (Q table). Live nuance: with
+  `PAL_BATCH_ENABLED=false` (D1) `batch_inference` is `None` (agent.py:225),
+  the import uses the main client, and a non-batch `InferenceClient` never
+  raises `BatchUnavailableError` (gated on `is_batch`,
+  agent_core/inference.py:178–179, :223–224; only PAL's batch client sets it,
+  agent.py:221) — so the interactive retry/main/skip proposal
+  (domain.py:147–164) is unreachable in the live config; every LLM-TOC
+  failure silently degrades to single-file (Q8).
 
 - `p6b_units_env` 12 leads + 4-key summaries (1 task): 0 findings. 8 lead quotes: repo-side 4 verified exact by subagent (pal-daemon.service:11/:12 explicit `Environment=` overrides — the LAN inference URL there is the source of the W5 README-table value; pal-discord.service:12 EnvironmentFile), host-side 4 verified by synthesis (subagent was denied /etc reads): /etc/pal/discord.env:1 token present (value NOT copied into any synthesis-written file — only the git-ignored out/ inventory holds it; env file is 0600 edible:edible), :2 allowed-users ID, live unit EnvironmentFile at :11. 4 summary rows consistent (no defaults_differ). Repo-vs-live unit drift verified exactly two lines (live drops `Requires=pal-daemon.service`, adds `User=edible`) — deliberate operator adaptation: only pal-discord.service is installed live, no live daemon unit, and a Requires= on a nonexistent unit would fail the start job; the repo's Requires= is correct for the both-units deployment. Credential exposure checked: out/ is git-ignored (docs/audit/qwen/.gitignore:1) so the captured token is not git-tracked; no X finding. Hard `EnvironmentFile=` (no `-`) is the standard required-secrets pattern. Subagent write denied; report persisted by synthesis (verbatim + host-side legs). Detail: `docs/audit/qwen/verified/p6b_units_env.1.verified.md`.
 - `p6a_code` 96 leads + 38-key summaries (1 task): 0 code defects among the inventory rows; 2 findings (W5, W6 — surfaced during synthesis, confirmed by subagent). 19 default_value rows: all match source (agent_core/config.py:30–47, pal/config.py:14; VAULT_PATH value "unknown" = unevaluated lambda, actual default ~/vault). 76 PAL_* read_by_code rows: correctly cite the generic loader loop :94/:95/:97/:98 (env names derived from field names — no per-key literals exist); the :98 manager_token special case cited for all 19 keys = over-attribution, inventory-granularity note only. XDG_RUNTIME_DIR :18: real read, benign. Checklist item "confirm PAL_INFERENCE_URL in agent_core source" RESOLVED: the real env var is PAL_INFERENCE_URL (derived at :94 from field `inference_url`; proven by tests/test_config.py :11/:23/:37/:51/:64/:81, README:73, scripts/retrieval_eval/run.py:21) — the inventory's "INFLUXION_URL/PAL_INFLUXION_URL" label is a pass artifact (zero occurrences repo-wide outside docs/audit/qwen/out/). W5 (NEW): README table wrong defaults :167/:195/:196. W6 (NEW): PAL_CHANNELS_DIR (README:187, :408) is a silent no-op — no channels_dir field; actual history `<vault>/_channels/pal/<channel_id>/history.jsonl` (channels.py:39, :52–54); 04-20 spec proposed it, 04-30 Phase E spec explicitly removed the field (:82). 38-summary cross-check: all defaults_differ=no, defined_in/referenced_in empty. Subagent quote mismatches (misquoted _default_socket_path, one-line-shifted loader quote with invented :98 body, wrong ChannelStore signature and file-vs-dir layout, :183 for :187, phantom :182 PAL_MAX_RESPONSE_TOKENS table row) — substance unaffected, corrections in report. Subagent write denied; report persisted by synthesis (verbatim re-emit). Detail: `docs/audit/qwen/verified/p6a_code.1.verified.md`.
@@ -182,7 +320,13 @@ root, against agent_core **1.13**:
 
 ## Not yet covered
 
-(pending final pass)
+None. All seven plan steps are complete: the p1–p6 inventory (167 passes;
+"Inventory quality" above), per-lead source verification (per-file bullets in
+Ruled-out), the step-3 ordering walks (Target-1/2/3 blocks, cited against
+`2b0fac5`), the test-suite run (Tests; cited against the audit base
+`6531f32`), the drift checks (D/S rows), docs-vs-code (W rows), and final
+numbering + commit (this pass). The two citation bases are stated in the
+Status note. Nothing is parked, deferred or pending.
 
 ---
 

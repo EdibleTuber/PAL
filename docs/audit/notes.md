@@ -110,6 +110,14 @@ This file is the handoff state for a fresh session.
    (DiscordStreamProcessor), and the batch-fallback proposal flow are the
    candidates for a state-writer/reader walk, as the slot-state walk was in
    the other audit.
+   - DONE 2026-11-14: walks done in-session (not parallel subagents — GPU
+     contention). O1 filed [Low] (scanner emit rebind, cross-connection
+     misroute); Q7 (300 s view timeout vs 15-min registry window — no
+     "expired" edit on the batch-fallback path) and Q8 (silent single-file
+     LLM-TOC degradation; unreachable interactive proposal in the live
+     config) filed; Target-1/2/3 blocks + state inventories in findings.md
+     Ruled-out. Step-3 rows cite the current tree `2b0fac5`, not the audit
+     base (see findings.md Status note).
 4. Tests section: run the suite in the deployed venv
    (`/mnt/secondary/PAL/.venv/bin/python -m pytest`) — note PAL's repo has no
    .venv; coverage with branches; hermeticity (real ports, 127.0.0.1:11434
@@ -120,8 +128,16 @@ This file is the handoff state for a fresh session.
    the repo unit says `Qwen3.5-35B-A3B-Q4_K_M`, check what the host has and
    what is actually loaded per `/v1/models`); agent_core 1.4.0 pin (repo) vs
    1.13 (deployed venv) — config-surface implications.
+   - DONE 2026-11-13: findings D1–D3 (repo-vs-live unit drift, README
+     PAL_MODEL literal, four undocumented config fields) and S1–S3 (deployed
+     tree 21 commits behind main — resolved same day 21:52 by ff-pull +
+     restart; daemon is a user unit; searxng units live but untracked).
 6. Docs-vs-code: README claims, docs/*.md (security.md, architecture-flows.md,
    agent_ecosystem_direction.md), systemd unit comments.
+   - DONE 2026-11-13: findings W1–W8 (MoveFile docstring vs code,
+     CLI-specific prompt wording, stale pal/client.py cites ×2, stale
+     PR-provenance docstring, README env-table defaults, PAL_CHANNELS_DIR
+     no-op, five excluded test files).
 7. Write `docs/audit/findings.md` in the same format as
    `/mnt/secondary/inference-server/docs/audit/findings.md` (Status header,
    verified tables by category, Ruled out, Inventory quality, Not yet covered,

@@ -127,9 +127,3 @@ After the walks, the audit's open items are done. In the same round:
   (see D)" is no longer true; `pyproject.toml` pins `@v1.13.0` and the deployed venv
   reports `1.13.0`.
 - Mark steps 3, 5 and 6 done in `docs/audit/notes.md`.
-
-End commit messages with:
-
-```
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-```
