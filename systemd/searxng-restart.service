@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart SearXNG container to clear engine suspensions
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker restart searxng
