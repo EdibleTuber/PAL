@@ -17,6 +17,7 @@ import logging
 from typing import AsyncIterator
 
 from agent_core.agent import Agent, HandlerContext
+from agent_core.compaction import ContextOverflowError
 from agent_core.protocol import (
     ChatMessage,
     CommandMessage,
@@ -28,6 +29,7 @@ from agent_core.protocol import (
 )
 
 from pal.config import PALConfig
+from pal.context_overflow import overflow_message
 from pal.commands import (
     Import, Learn, Lint, Profile, Scratch, Status, Wisdom,
 )
@@ -481,12 +483,15 @@ class PALAgent(Agent):
         # switch applies from the next turn.
         turn_model = self.inference.default_model
 
-        messages = conv.get_messages_for_api(
-            system_prompt=self.system_prompt(ctx),
-        )
         max_tool_rounds = 50
+        # The context budget reserves this much of the window for the reply, so
+        # the request has to ask for no more than that.
+        max_reply_tokens = self.config.max_response_tokens
 
         try:
+            messages = conv.get_messages_for_api(
+                system_prompt=self.system_prompt(ctx),
+            )
             full_response: list[str] = []
             tool_calls: list[ToolCall] | None = None
 
@@ -494,7 +499,7 @@ class PALAgent(Agent):
                 completion = await self.inference.complete(
                     messages, tools=self.tool_executor.schemas(), reasoning=mode,
                     model=turn_model,
-                    max_tokens=4096,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
+                    max_tokens=max_reply_tokens,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
                 )
                 self.record_usage(ctx.channel_id, completion.usage)
                 if completion.type == "text":
@@ -522,7 +527,7 @@ class PALAgent(Agent):
                 async for item in self.inference.stream(
                     messages, tools=self.tool_executor.schemas(), reasoning=mode,
                     model=turn_model,
-                    max_tokens=4096,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
+                    max_tokens=max_reply_tokens,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
                 ):
                     if isinstance(item, list):
                         tool_calls = item
@@ -586,7 +591,7 @@ class PALAgent(Agent):
                 completion = await self.inference.complete(
                     messages, tools=self.tool_executor.schemas(), reasoning=mode,
                     model=turn_model,
-                    max_tokens=4096,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
+                    max_tokens=max_reply_tokens,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
                 )
                 self.record_usage(ctx.channel_id, completion.usage)
 
@@ -628,6 +633,9 @@ class PALAgent(Agent):
             ))
             scan_task.add_done_callback(_log_scan_failure)
 
+        except ContextOverflowError as exc:
+            logger.warning("Chat too large for the context window: %s", exc)
+            yield ErrorMessage(error=overflow_message(self.config))
         except Exception as exc:
             logger.exception("Chat error: %s", exc)
             yield ErrorMessage(error=f"Chat error: {exc}")

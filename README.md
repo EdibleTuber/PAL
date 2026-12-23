@@ -170,6 +170,8 @@ All settings use environment variables with a `PAL_` prefix. Defaults assume a l
 | `PAL_VAULT_PATH` | `~/vault` | Path to the Obsidian vault |
 | `PAL_SOCKET_PATH` | `$XDG_RUNTIME_DIR/pal.sock` | Unix socket path |
 | `PAL_HISTORY_DEPTH` | `50` | In-memory conversation window |
+| `PAL_CONTEXT_WINDOW_TOKENS` | `32768` | Context window PAL budgets for. Older messages are compacted to stay inside it. Set it no higher than the model's own context size |
+| `PAL_MAX_RESPONSE_TOKENS` | `4096` | Longest reply, reserved out of the context window |
 | `PAL_COLLECTION_ID` | `vault` | Retrieval collection ID on the inference server |
 | `PAL_USERNAME` | `user` | Profile username |
 
