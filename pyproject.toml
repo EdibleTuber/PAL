@@ -7,6 +7,8 @@ name = "pal"
 version = "0.1.0"
 description = "Personal Agentic Librarian — CLI conversational companion"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "agent_core @ git+https://github.com/EdibleTuber/agent_core.git@v1.13.0",
     "httpx>=0.27.0",

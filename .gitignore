@@ -1,5 +1,12 @@
-# Git worktrees
-.worktrees/
+# Secrets and local settings
+.env
+.env.*
+*.env
+!.env.example
+*.key
+*.pem
+secrets/
+credentials/
 
 # Python
 __pycache__/
@@ -7,5 +14,24 @@ __pycache__/
 *.egg-info/
 *.egg
 .venv/
-.coverage
 venv/
+.coverage
+.pytest_cache/
+build/
+dist/
+
+# Logs
+*.log
+logs/
+
+# Git worktrees
+.worktrees/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp

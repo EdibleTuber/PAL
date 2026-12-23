@@ -463,3 +463,11 @@ PAL draws from:
 - **PAI** (danielmiessler/Personal_AI_Infrastructure) for the algorithm, TELOS, and learning loop methodology
 - **Mother** (pi-mono) for the learning system implementation (ratings, learnings, wisdom, relationships)
 - **Karpathy's LLM knowledge base pattern** for raw ingestion, LLM-compiled wiki, and index-based navigation
+
+## License
+
+PAL's code is MIT. See [`LICENSE`](LICENSE).
+
+PDF support uses [PyMuPDF](https://pymupdf.readthedocs.io/) through `pymupdf4llm`.
+PyMuPDF is under the AGPL-3.0 or a commercial license, not MIT. If you distribute
+PAL together with it, its license terms apply too.
