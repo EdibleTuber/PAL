@@ -6,7 +6,10 @@ import logging
 from collections.abc import AsyncIterator
 
 from agent_core.commands.base import Command
+from agent_core.compaction import ContextOverflowError
 from agent_core.protocol.messages import ErrorMessage, ResponseMessage, ToolProgressMessage
+
+from pal.context_overflow import overflow_message
 
 logger = logging.getLogger(__name__)
 
@@ -353,13 +356,31 @@ class Learn(Command):
 
     async def run(self, raw_args: str, ctx) -> AsyncIterator:
         conv = ctx.conversation
-        messages = conv.messages
-        if not messages:
+        if not conv.messages:
             yield ErrorMessage(error="No conversation history to learn from.")
             return
 
+        pb = ctx.agent.prompt_builder
+        from pal.prompts.system import PAL_BASE_PROMPT
+        base_prompt = "\n\n".join(filter(None, [
+            PAL_BASE_PROMPT,
+            pb.render_profile(),
+            pb.render_wisdom(),
+        ]))
+
+        # Assemble through the same budget as chat, so a long conversation is
+        # compacted to fit. The first message is the system prompt, sent below.
+        try:
+            messages = conv.get_messages_for_api(system_prompt=base_prompt)[1:]
+        except ContextOverflowError as exc:
+            logger.warning("Learn too large for the context window: %s", exc)
+            yield ErrorMessage(error=overflow_message(ctx.agent.config))
+            return
+
+        # "system" here is agent_core's note about what was compacted.
+        labels = {"user": "User", "system": "Note"}
         conv_text = "\n".join(
-            f"{'User' if m['role'] == 'user' else 'PAL'}: {m['content']}"
+            f"{labels.get(m['role'], 'PAL')}: {m['content']}"
             for m in messages
         )
 
@@ -372,13 +393,6 @@ class Learn(Command):
             f"Conversation:\n{conv_text}"
         )
 
-        pb = ctx.agent.prompt_builder
-        from pal.prompts.system import PAL_BASE_PROMPT
-        base_prompt = "\n\n".join(filter(None, [
-            PAL_BASE_PROMPT,
-            pb.render_profile(),
-            pb.render_wisdom(),
-        ]))
         api_messages = [
             {"role": "system", "content": base_prompt},
             {"role": "user", "content": prompt},
@@ -386,7 +400,10 @@ class Learn(Command):
 
         inference = ctx.agent.batch_inference or ctx.agent.inference
         try:
-            completion = await inference.complete(api_messages, reasoning="off")
+            completion = await inference.complete(
+                api_messages, reasoning="off",
+                max_tokens=ctx.agent.config.max_response_tokens,
+            )
             result = completion.content or ""
         except Exception as exc:
             logger.exception("Learn inference failed: %s", exc)
