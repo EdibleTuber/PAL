@@ -699,7 +699,9 @@ class DiscordStreamProcessor:
             elif isinstance(msg, StreamChunkMessage):
                 text_buffer.append(msg.token)
             elif isinstance(msg, ResponseMessage):
-                final_text = "".join(text_buffer) if text_buffer else msg.text
+                # Only the first model call is streamed. If it went on to call
+                # tools, the buffer is a preamble and msg.text is the answer.
+                final_text = msg.text or "".join(text_buffer)
                 reasoning = (msg.reasoning or "").strip()
                 if reasoning:
                     final_text = f"_Reasoning (click to expand):_\n||{reasoning}||\n\n{final_text}"

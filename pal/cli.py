@@ -551,7 +551,12 @@ async def run_repl() -> None:
                                 reasoning_lines.append("... (full reasoning in debug log)")
                             console.print(Text("\n".join(reasoning_lines), style="dim italic"))
                             console.print()
-                        if not accumulated and msg.text:
+                        # Only the first model call is streamed. If it went on
+                        # to call tools, the answer is in msg.text alone.
+                        if msg.text and msg.text != accumulated:
+                            if live is not None:
+                                live.stop()
+                                live = None
                             console.print(Markdown(msg.text))
                         break
                     elif isinstance(msg, ErrorMessage):
