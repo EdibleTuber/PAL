@@ -12,6 +12,21 @@ if TYPE_CHECKING:
     from agent_core.agent import HandlerContext
 
 
+_REFUSED_INSTRUCTION = (
+    "Do not propose more research in this turn. Ask the user what they want "
+    "to do instead."
+)
+
+
+def research_stopped(ctx) -> bool:
+    """True once the model has proposed research again after a refusal.
+
+    The state lives on ctx because the daemon builds one per message: it resets
+    with the user's next message and cannot reach another channel's turn.
+    """
+    return getattr(ctx, "research_stopped", False) is True
+
+
 def _format_research_report(report, vault_path) -> str:
     """Format a ResearchReport for the LLM. Preserves the exact shape from
     pal._legacy_tools.ToolExecutor._format_research_report."""
@@ -102,6 +117,13 @@ class ProposeResearch(Tool):
         depth = int(args.get("depth", 3))
         depth = max(1, min(depth, 10))
 
+        if getattr(ctx, "research_refused", False) is True:
+            ctx.research_stopped = True
+            return (
+                "Error: the user did not approve research in this turn. "
+                + _REFUSED_INSTRUCTION
+            )
+
         ar = ctx.agent.approval_registry
 
         if topics:
@@ -153,6 +175,9 @@ class ProposeResearch(Tool):
             result["depth"] = final.depth
             if final.topics:
                 result["topics"] = list(final.topics)
+        if result["status"] != "approved":
+            ctx.research_refused = True
+            result["instruction"] = _REFUSED_INSTRUCTION
         return json.dumps(result)
 
 

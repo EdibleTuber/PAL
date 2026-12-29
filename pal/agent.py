@@ -58,6 +58,7 @@ from pal.tools import (
 )
 from agent_core.scratchpad import ScratchpadTooLarge
 from pal.prompts.system import PAL_BASE_PROMPT
+from pal.tools.research import research_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -559,6 +560,8 @@ class PALAgent(Agent):
                     scan_task.add_done_callback(_log_scan_failure)
                     return
 
+            stop_msg = "I've reached the limit of tool calls for this turn. Here's what I found so far."
+
             # Tool-use loop
             for _round in range(max_tool_rounds):
                 raw_calls = [
@@ -581,6 +584,13 @@ class PALAgent(Agent):
 
                     result = await self.tool_executor.run(tc.name, tc.arguments, ctx)
                     conv.add_tool_result(tc.id, result)
+
+                if research_stopped(ctx):
+                    stop_msg = (
+                        "The research wasn't approved, so I've stopped. "
+                        "What would you like me to do instead?"
+                    )
+                    break
 
                 # Re-read in case an update_scratch tool call modified the file.
                 # system_prompt(ctx) calls render_scratchpad(ctx.channel_id) which
@@ -618,10 +628,9 @@ class PALAgent(Agent):
 
                 tool_calls = completion.tool_calls
 
-            # Hit the loop cap
-            cap_msg = "I've reached the limit of tool calls for this turn. Here's what I found so far."
-            conv.add_assistant(cap_msg)
-            done = ResponseMessage(text=cap_msg)
+            # Hit the loop cap, or the model kept proposing refused research
+            conv.add_assistant(stop_msg)
+            done = ResponseMessage(text=stop_msg)
             writer.write(encode_message(done))
             await writer.drain()
             # Proactive learning scan (fire-and-forget); a failure is
