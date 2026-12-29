@@ -32,6 +32,18 @@ from pal.protocol import (
 
 ProposalKind = Literal["research", "compile", "reorg", "consolidate", "promote", "promote_synthesis", "learning_candidate", "url_fix"]
 
+_PROPOSAL_MESSAGES = (
+    BatchFallbackProposal,
+    CompileProposalMessage,
+    ConsolidateProposalMessage,
+    LearningCandidateProposalMessage,
+    PromoteProposalMessage,
+    PromoteSynthesisProposalMessage,
+    ResearchProposalMessage,
+    ReorgProposalMessage,
+    UrlFixProposalMessage,
+)
+
 _DISCORD_FIELD_VALUE_LIMIT = 1024
 _FIELD_BUDGET_HEADROOM = 40  # "+NNN more" plus newlines
 
@@ -673,6 +685,12 @@ class DiscordStreamProcessor:
         final_text = ""
 
         async for msg in stream:
+            # Proposals post immediately, so post the tool lines that led to
+            # one first; otherwise they would show up below it.
+            if progress_buffer and isinstance(msg, _PROPOSAL_MESSAGES):
+                if await self._post_progress_to_channel(progress_buffer):
+                    progress_buffer = []
+
             if isinstance(msg, ResearchProposalMessage):
                 await self._handle_research_proposal(msg)
             elif isinstance(msg, CompileProposalMessage):
@@ -810,6 +828,21 @@ class DiscordStreamProcessor:
                 )
             except Exception:
                 pass
+
+    async def _post_progress_to_channel(
+        self, progress: list[ToolProgressMessage],
+    ) -> bool:
+        """Post held tool lines. Returns False on failure, so the caller can
+        keep them for the final reply; the proposal must go out regardless."""
+        from pal.discord_adapter import format_tool_progress, split_message
+        text = "\n".join(format_tool_progress(p.tool, p.arguments) for p in progress)
+        try:
+            for chunk in split_message(text):
+                await self.channel.send(chunk)
+        except Exception as exc:
+            logger.warning("Failed to post tool progress before a proposal: %s", exc)
+            return False
+        return True
 
     async def _post_progress_to_thread(
         self, msg: ToolProgressMessage,
