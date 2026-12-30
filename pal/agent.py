@@ -218,6 +218,7 @@ class PALAgent(Agent):
         self.researcher = Researcher(
             websearch=self.websearch,
             fetcher=self.fetcher,
+            inference=effective_batch,
             vault_path=config.vault_path,
             retrieval=self.retrieval,
             on_progress=None,

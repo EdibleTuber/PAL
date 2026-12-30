@@ -55,12 +55,14 @@ def _format_research_report(report) -> str:
     ]
     for result in report.results:
         lines.append(f"\nTopic: {result.topic}")
-        if result.refined_query:
-            lines.append(f"  (refined query: {result.refined_query})")
+        for question in result.covered:
+            lines.append(f"  = the vault already answered: {question}")
         if result.search_error:
             lines.append(f"  ! search failed: {result.search_error}")
         elif result.flagged:
-            lines.append("  ! no usable results")
+            lines.append("  ! nothing that fits the topic could be saved")
+        if result.rejected:
+            lines.append(f"  {result.rejected} pages found were left out as less relevant")
         for source in result.sources:
             marker = "+" if source.status == "ok" else "x"
             lines.append(f"  {marker} {source.title}")
@@ -71,6 +73,11 @@ def _format_research_report(report) -> str:
                 lines.append(f"    this page changed; rewrite the article citing it: {path}")
             if source.error:
                 lines.append(f"    error: {source.error}")
+        if result.still_open and not result.checked:
+            lines.append("  Could not check the vault for which questions are answered.")
+        else:
+            for question in result.still_open:
+                lines.append(f"  ? still open: {question}")
     return "\n".join(lines)
 
 
@@ -101,7 +108,7 @@ class ProposeResearch(Tool):
             },
             "depth": {
                 "type": "integer",
-                "description": "Number of sources to fetch per topic (1-10, default 3).",
+                "description": "Most sources to save per topic (1-10, default 3).",
             },
             "rationale": {
                 "type": "string",
@@ -212,8 +219,9 @@ class ResearchTopic(Tool):
     name = "research_topic"
     description = (
         "Execute a research run previously approved via "
-        "propose_research. Fetches pages found by SearxNG and saves "
-        "the full text of each under sources/. Requires "
+        "propose_research. Works out what the vault is missing on the topic, "
+        "searches the web for it, and saves the full text of the pages that "
+        "fit under sources/. Takes a minute or more. Requires "
         "a proposal_id from an approved (unused, unexpired) "
         "proposal. Returns a structured report."
     )

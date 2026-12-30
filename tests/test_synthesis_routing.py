@@ -22,7 +22,7 @@ from tests.conftest import make_pal_agent, start_pal_daemon
 # Test 1: parameterized constructor wiring
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("service_attr", ["articles"])
+@pytest.mark.parametrize("service_attr", ["researcher", "articles"])
 def test_synthesis_service_uses_main_when_batch_disabled(tmp_path, service_attr):
     cfg = Config(
         socket_path=tmp_path / "pal.sock",
@@ -35,7 +35,7 @@ def test_synthesis_service_uses_main_when_batch_disabled(tmp_path, service_attr)
     assert service.inference is agent.inference
 
 
-@pytest.mark.parametrize("service_attr", ["articles"])
+@pytest.mark.parametrize("service_attr", ["researcher", "articles"])
 def test_synthesis_service_uses_batch_when_enabled(tmp_path, service_attr):
     cfg = Config(
         socket_path=tmp_path / "pal.sock",

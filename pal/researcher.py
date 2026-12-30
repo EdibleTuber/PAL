@@ -1,23 +1,40 @@
-"""Researcher -- search, fetch and save pages as sources.
+"""Researcher -- find out what the vault is missing on a topic, and save it.
 
-Searches SearxNG for topics, fetches top results, saves the full text of each.
-Handles query refinement on thin results, URL dedup across topics,
-and progress reporting.
+Each topic gets a few questions. Questions the vault already answers are
+skipped; the rest are searched, the results that fit are fetched and saved as
+sources, and what is still open gets one more round with different queries.
+The limits below hold whatever the model replies.
 """
 import asyncio
+import html
 import logging
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from agent_core.utils.fetcher import FetchError
 from pal.articles import articles_citing
+from pal.research_plan import Question, answered, new_queries, plan
+from pal.source_picker import fetchable_url, full_text_url, pick_sources
 from pal.sources import save_source
 
 logger = logging.getLogger(__name__)
 
-_REFINEMENT_SUFFIXES = ["tutorial", "documentation", "guide"]
+# Per topic. Each round makes one search per open question.
+MAX_ROUNDS = 2
+_MAX_CANDIDATES = 24
+_PASSAGES_PER_QUESTION = 8
+_INDEX_WAIT_SECONDS = 120  # a long paper is slow to index
+
+_BOT_CHECK = re.compile(
+    r"not a (?:ro)?bot|are you (?:a )?human|just a moment|verify(?:ing)? (?:that )?you are|"
+    r"checking your browser|enable javascript and cookies|access denied",
+    re.IGNORECASE,
+)
+_BOT_CHECK_MAX_CHARS = 2_000  # a real page that uses such words is longer
 
 
 def _short_url(url: str, max_len: int = 40) -> str:
@@ -46,7 +63,11 @@ class SourceResult:
 class ResearchResult:
     topic: str
     sources: list[SourceResult] = field(default_factory=list)
-    refined_query: Optional[str] = None
+    queries: list[str] = field(default_factory=list)
+    covered: list[str] = field(default_factory=list)  # answered before any search
+    still_open: list[str] = field(default_factory=list)
+    checked: bool = True  # False if the vault could not be searched
+    rejected: int = 0  # pages found but not worth fetching
     flagged: bool = False
     search_error: str = ""
 
@@ -57,7 +78,6 @@ class ResearchReport:
     total_saved: int = 0
     total_failed: int = 0
     flagged_topics: list[str] = field(default_factory=list)
-    reindex: Optional[dict] = None
 
 
 class Researcher:
@@ -67,12 +87,14 @@ class Researcher:
         self,
         websearch,
         fetcher,
+        inference,
         vault_path: Path,
         retrieval=None,
         on_progress: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.websearch = websearch
         self.fetcher = fetcher
+        self.inference = inference
         self.retrieval = retrieval
         self.vault_path = vault_path
         self.on_progress = on_progress
@@ -83,38 +105,86 @@ class Researcher:
             self.on_progress(msg)
         logger.info(msg)
 
-    async def _search_with_refinement(self, topic: str, depth: int):
-        """Search SearxNG, refine query if fewer than depth unique results."""
-        results = await self.websearch.search(topic)
-        # Filter out already-fetched URLs
-        unique = []
-        seen_urls = set()
-        for r in results:
-            if r.url not in self._fetched_urls and r.url not in seen_urls:
-                seen_urls.add(r.url)
-                unique.append(r)
+    async def _search(self, queries: list[str]) -> list:
+        """Unique readable results of all queries, taking turns between them.
 
-        refined_query = None
+        Raises only if every query fails.
+        """
+        found, errors = [], []
+        for query in queries:  # one at a time: search services limit the rate
+            self._progress(f"Searching: {query}")
+            try:
+                found.append(await self.websearch.search(query))
+            except Exception as exc:
+                self._progress(f"Search failed ({query}): {exc}")
+                errors.append(exc)
+        if errors and not found:
+            raise errors[0]
+        unique, seen = [], set(self._fetched_urls)
+        for row in zip_longest(*found):
+            for hit in row:
+                url = fetchable_url(hit.url) if hit is not None else None
+                if url is not None and url not in seen:
+                    seen.add(url)
+                    unique.append(replace(hit, url=url))
+        return unique[:_MAX_CANDIDATES]
 
-        if len(unique) < depth:
-            for suffix in _REFINEMENT_SUFFIXES:
-                if len(unique) >= depth:
-                    break
-                refined = f"{topic} {suffix}"
-                refined_query = refined
-                self._progress(f"Refining search: {refined}")
-                extra = await self.websearch.search(refined)
-                for r in extra:
-                    if r.url not in self._fetched_urls and r.url not in seen_urls:
-                        seen_urls.add(r.url)
-                        unique.append(r)
+    async def _split_by_coverage(
+        self, questions: list[Question],
+    ) -> tuple[list[Question], list[Question], bool]:
+        """(answered by the vault, still open, whether the vault was searched)."""
+        if self.retrieval is None:
+            return [], questions, False
+        covered, still_open, checked = [], [], True
+        for q in questions:
+            try:
+                hits = await self.retrieval.search(q.text, limit=_PASSAGES_PER_QUESTION)
+            except Exception as exc:
+                logger.warning("Could not search the vault: %s", exc)
+                checked = False
+                still_open.append(q)
+                continue
+            passages = [str(h.get("passage") or h.get("summary") or "") for h in hits]
+            done = await answered(q.text, [p for p in passages if p], self.inference)
+            (covered if done else still_open).append(q)
+        return covered, still_open, checked
 
-        return unique[:depth], refined_query
+    async def _index(self, sources: list[SourceResult]) -> bool:
+        """Index new sources and wait, so the next check can find them."""
+        paths = [
+            str((self.vault_path / s.path).resolve())
+            for s in sources if s.saved in ("new", "updated")
+        ]
+        if not paths or self.retrieval is None:
+            return True
+        job = await self.retrieval.trigger_reindex(paths=paths)
+        if not job or not job.get("job_id"):
+            return False
+        deadline = asyncio.get_running_loop().time() + _INDEX_WAIT_SECONDS
+        while asyncio.get_running_loop().time() < deadline:
+            state = await self.retrieval.get_reindex_job(job["job_id"])
+            if state is None or state.get("status") == "error":
+                return False
+            if state.get("status") == "done":
+                return True
+            await asyncio.sleep(0.25)
+        return False
+
+    async def _fetch(self, url: str):
+        full = full_text_url(url)
+        if full is not None:
+            try:
+                result = await self.fetcher.fetch(full)
+                if result.text.strip():
+                    return result
+            except Exception as exc:
+                logger.info("No full text at %s: %s", full, exc)
+        return await self.fetcher.fetch(url)
 
     async def _fetch_and_save(self, url: str, topic: str) -> SourceResult:
         """Fetch a URL, save its text as a source, return SourceResult."""
         try:
-            fetch_result = await self.fetcher.fetch(url)
+            fetch_result = await self._fetch(url)
         except FetchError as exc:
             self._progress(f"Fetch failed ({_short_url(url)}): {exc}")
             return SourceResult(
@@ -143,7 +213,14 @@ class Researcher:
                 error="trafilatura returned empty content",
             )
 
-        title = fetch_result.title or _short_url(url)
+        title = html.unescape(fetch_result.title or "") or _short_url(url)
+        start = f"{title}\n{fetch_result.text}"[:_BOT_CHECK_MAX_CHARS]
+        if len(fetch_result.text) < _BOT_CHECK_MAX_CHARS and _BOT_CHECK.search(start):
+            self._progress(f"Fetch failed ({_short_url(url)}): the site asked for a bot check")
+            return SourceResult(
+                url=url, title=title, status="fetch_failed",
+                error="the site showed a bot check instead of the page",
+            )
         try:
             saved = save_source(
                 self.vault_path, url=url, title=title, text=fetch_result.text, topic=topic,
@@ -157,44 +234,78 @@ class Researcher:
         return SourceResult(url=url, title=title, path=saved.path, saved=saved.status)
 
     async def _research_one(self, topic: str, depth: int, verbose: bool) -> ResearchResult:
-        """Search, fetch and save for one topic."""
+        """Research one topic, saving at most `depth` pages."""
         self._progress(f"Researching: {topic}")
+        result = ResearchResult(topic=topic)
 
-        try:
-            search_results, refined_query = await self._search_with_refinement(topic, depth)
-        except Exception as exc:
-            # Keep what earlier topics saved; the report names this one.
-            error = f"{type(exc).__name__}: {exc}"
-            self._progress(f"Search failed for {topic}: {error}")
-            return ResearchResult(topic=topic, flagged=True, search_error=error)
+        questions = await plan(topic, self.inference)
+        covered, still_open, result.checked = await self._split_by_coverage(questions)
+        result.covered = [q.text for q in covered]
+        if covered:
+            self._progress(f"The vault already answers {len(covered)} of {len(questions)} questions")
 
-        if not search_results:
-            self._progress(f"No results found for: {topic}")
-            return ResearchResult(topic=topic, flagged=True)
+        for round_no in range(1, MAX_ROUNDS + 1):
+            left = depth - sum(s.status == "ok" for s in result.sources)
+            if not still_open or left <= 0:
+                break
+            if round_no == 1:
+                queries = [q.query for q in still_open]
+                # Keep some pages back for what the first round leaves open.
+                left -= depth // 3
+            else:
+                queries = await new_queries(
+                    topic, [q.text for q in still_open], result.queries, self.inference,
+                )
+                if not queries:
+                    break
+            result.queries += queries
+            try:
+                candidates = await self._search(queries)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                self._progress(f"Search failed for {topic}: {error}")
+                if round_no == 1:
+                    result.search_error = error
+                break
+            saved = await self._save_best(topic, still_open, candidates, left, result)
+            if not saved:
+                continue
+            if not await self._index(saved):
+                result.checked = False
+                continue
+            _, still_open, checked = await self._split_by_coverage(still_open)
+            result.checked = result.checked and checked
 
-        # Mark URLs as fetched before launching concurrent fetches
-        urls_to_fetch = [r.url for r in search_results]
-        for url in urls_to_fetch:
-            self._fetched_urls.add(url)
+        result.still_open = [q.text for q in still_open]
+        result.flagged = bool(still_open) and not any(s.status == "ok" for s in result.sources)
+        return result
 
-        # Concurrent fetches within the topic.
-        # Note: asyncio.gather does NOT cancel sibling fetch tasks on first
-        # exception -- they keep running orphaned. _fetch_and_save is total
-        # (it returns a failed SourceResult instead of raising), so a bad
-        # source costs one source rather than aborting the run.
-        self._progress(f"Fetching {len(urls_to_fetch)} sources for: {topic}")
-        fetch_tasks = [self._fetch_and_save(url, topic) for url in urls_to_fetch]
-        sources = list(await asyncio.gather(*fetch_tasks))
+    async def _save_best(
+        self, topic: str, questions: list[Question], candidates: list, limit: int,
+        result: ResearchResult,
+    ) -> list[SourceResult]:
+        """Fetch and save the candidates that fit. Returns those saved."""
+        if not candidates:
+            return []
+        wanted = f"{topic}\nQuestions to answer:\n" + "\n".join(f"- {q.text}" for q in questions)
+        picked = await pick_sources(wanted, candidates, limit, self.inference)
+        if picked is None:
+            self._progress("Couldn't check relevance; using the search order")
+            picked = candidates[:limit]
+        result.rejected += len(candidates) - len(picked)
+        if not picked:
+            self._progress(f"None of the {len(candidates)} pages found fit")
+            return []
+        self._fetched_urls.update(hit.url for hit in picked)
+        self._progress(f"Fetching {len(picked)} pages for: {topic}")
+        # _fetch_and_save never raises, so a bad page costs one page.
+        sources = await asyncio.gather(*(self._fetch_and_save(h.url, topic) for h in picked))
         for source in sources:
             if source.saved == "updated":
                 # Their citations point at lines that may have moved.
                 source.outdated_articles = articles_citing(self.vault_path, source.path)
-
-        return ResearchResult(
-            topic=topic,
-            sources=sources,
-            refined_query=refined_query,
-        )
+        result.sources += sources
+        return [s for s in sources if s.status == "ok"]
 
     async def research_topic(self, topic: str, depth: int = 3, verbose: bool = False) -> ResearchReport:
         """Convenience wrapper for researching a single topic."""
@@ -224,13 +335,6 @@ class Researcher:
                     report.total_saved += 1
                 else:
                     report.total_failed += 1
-
-        changed = [
-            str((self.vault_path / s.path).resolve())
-            for r in report.results for s in r.sources if s.saved in ("new", "updated")
-        ]
-        if changed and self.retrieval is not None:
-            report.reindex = await self.retrieval.trigger_reindex(paths=changed)
 
         self._progress(
             f"Research complete: {report.total_saved} saved, {report.total_failed} failed"
