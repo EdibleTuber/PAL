@@ -6,6 +6,7 @@ import pytest
 
 from agent_core.utils.fetcher import FetchResult
 from agent_core.websearch import SearchResult
+from pal import researcher
 from pal.research_plan import MAX_QUESTIONS, answered, new_queries, plan
 from pal.researcher import MAX_ROUNDS, Researcher
 from pal.tools.research import _format_research_report
@@ -188,3 +189,26 @@ async def test_failing_pages_do_not_add_rounds(tmp_path):
     report, result = await w.run(depth=3)
     assert len(w.queries) == len(QUESTIONS) * MAX_ROUNDS and len(w.fetched) <= 3 * MAX_ROUNDS
     assert report.total_saved == 0 and result.flagged
+
+
+@pytest.mark.parametrize("size,wait", [(10, 2), (5_000, 5), (900_000, 9)])
+async def test_the_wait_for_the_index_grows_with_the_text_up_to_a_limit(
+    tmp_path, monkeypatch, size, wait,
+):
+    """Giving up early on a long report would leave its questions open."""
+    now = [0.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(researcher, "asyncio", SimpleNamespace(
+        sleep=sleep, get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
+    monkeypatch.setattr(researcher, "_INDEX_WAIT_SECONDS", 2)
+    monkeypatch.setattr(researcher, "_INDEX_WAIT_MAX_SECONDS", 9)
+    w = _World(tmp_path)
+    w.job = "running"
+    (tmp_path / "a.md").write_text("x" * size)
+    r = Researcher(None, None, w, tmp_path, w)
+    source = researcher.SourceResult(url="u", title="t", path="a.md", saved="new")
+    assert await r._index([source]) is False
+    assert now[0] == pytest.approx(wait, abs=0.3)

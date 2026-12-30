@@ -155,7 +155,7 @@ class PALAgent(Agent):
         from agent_core.inference import InferenceClient
         from agent_core.learning_scanner import LearningScanner, extract_candidate
         from agent_core.utils.converter import DocumentConverter
-        from agent_core.utils.fetcher import URLFetcher
+        from pal.page_fetcher import PageFetcher
 
         # Seed the allowlist with PAL's default trusted domains on first run.
         # Idempotent; AllowlistManager.seed() only writes if the file is missing.
@@ -205,7 +205,7 @@ class PALAgent(Agent):
 
         # URL fetch + document conversion utilities (used by researcher
         # and by some tool handlers).
-        self.fetcher = URLFetcher(
+        self.fetcher = PageFetcher(
             max_bytes=config.fetch_max_bytes,
             timeout=config.fetch_timeout,
         )

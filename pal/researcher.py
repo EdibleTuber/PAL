@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 from agent_core.utils.fetcher import FetchError
 from pal.articles import articles_citing
 from pal.research_plan import Question, answered, new_queries, plan
-from pal.source_picker import fetchable_url, full_text_url, pick_sources
+from pal.source_picker import fetchable_url, full_text_urls, pick_sources
 from pal.sources import save_source
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,10 @@ logger = logging.getLogger(__name__)
 MAX_ROUNDS = 2
 _MAX_CANDIDATES = 24
 _PASSAGES_PER_QUESTION = 8
-_INDEX_WAIT_SECONDS = 120  # a long paper is slow to index
+# How long to wait for new sources to be indexed. A long report takes minutes.
+_INDEX_WAIT_SECONDS = 120
+_INDEX_WAIT_MAX_SECONDS = 450
+_INDEX_BYTES_PER_SECOND = 1000  # measured about 1400 at its slowest
 
 _BOT_CHECK = re.compile(
     r"not a (?:ro)?bot|are you (?:a )?human|just a moment|verify(?:ing)? (?:that )?you are|"
@@ -155,12 +158,15 @@ class Researcher:
             str((self.vault_path / s.path).resolve())
             for s in sources if s.saved in ("new", "updated")
         ]
+        size = sum(Path(p).stat().st_size for p in paths)
+        wait = min(max(_INDEX_WAIT_SECONDS, size / _INDEX_BYTES_PER_SECOND), _INDEX_WAIT_MAX_SECONDS)
         if not paths or self.retrieval is None:
             return True
+        self._progress(f"Indexing {size // 1000} kB of new text")
         job = await self.retrieval.trigger_reindex(paths=paths)
         if not job or not job.get("job_id"):
             return False
-        deadline = asyncio.get_running_loop().time() + _INDEX_WAIT_SECONDS
+        deadline = asyncio.get_running_loop().time() + wait
         while asyncio.get_running_loop().time() < deadline:
             state = await self.retrieval.get_reindex_job(job["job_id"])
             if state is None or state.get("status") == "error":
@@ -171,8 +177,7 @@ class Researcher:
         return False
 
     async def _fetch(self, url: str):
-        full = full_text_url(url)
-        if full is not None:
+        for full in full_text_urls(url):
             try:
                 result = await self.fetcher.fetch(full)
                 if result.text.strip():
@@ -204,13 +209,13 @@ class Researcher:
 
         if not fetch_result.text.strip():
             self._progress(
-                f"Fetch failed ({_short_url(url)}): trafilatura returned empty content"
+                f"Fetch failed ({_short_url(url)}): no text found"
             )
             return SourceResult(
                 url=url,
                 title=fetch_result.title or "",
                 status="extract_empty",
-                error="trafilatura returned empty content",
+                error="no text found on the page",
             )
 
         title = html.unescape(fetch_result.title or "") or _short_url(url)

@@ -180,7 +180,7 @@ All settings use environment variables with a `PAL_` prefix. Defaults assume a l
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PAL_SEARXNG_URL` | `http://192.168.1.14:8080` | SearxNG instance for web search |
-| `PAL_FETCH_MAX_BYTES` | `2000000` | Max bytes when fetching URLs |
+| `PAL_FETCH_MAX_BYTES` | `2000000` | Max bytes when fetching web pages (PDFs have their own limit, in `pal/page_fetcher.py`) |
 | `PAL_FETCH_TIMEOUT` | `30` | Fetch timeout in seconds |
 
 **Per-channel context:**

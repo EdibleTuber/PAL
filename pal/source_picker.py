@@ -23,8 +23,8 @@ _MAX_REPLY_TOKENS = 4096
 def fetchable_url(url: str) -> str | None:
     """Return the form of url PAL can read, or None if there isn't one.
 
-    The fetcher rejects PDFs. For arXiv, the PDF, HTML and abstract pages are
-    one paper, and only the abstract page always exists. See full_text_url.
+    For arXiv, the PDF, HTML and abstract pages are one paper, named here by its
+    abstract page. See full_text_urls.
     """
     try:
         parsed = urlparse(url)
@@ -37,16 +37,17 @@ def fetchable_url(url: str) -> str | None:
         match = _ARXIV_PATH.match(parsed.path)
         if match:
             return f"https://arxiv.org/abs/{match.group(1)}"
-    if parsed.path.lower().endswith(".pdf"):
-        return None
     return url
 
 
-def full_text_url(url: str) -> str | None:
-    """The page with a paper's full text, if url is an arXiv abstract. Older
-    papers have none, so be ready to use the abstract instead."""
+def full_text_urls(url: str) -> list[str]:
+    """Pages with a paper's full text, best first, if url is an arXiv abstract.
+    Older papers have only the PDF."""
     prefix = "https://arxiv.org/abs/"
-    return f"https://arxiv.org/html/{url[len(prefix):]}" if url.startswith(prefix) else None
+    if not url.startswith(prefix):
+        return []
+    paper = url[len(prefix):]
+    return [f"https://arxiv.org/html/{paper}", f"https://arxiv.org/pdf/{paper}"]
 
 
 def clean_line(text: str | None, guid: str, limit: int) -> str:
