@@ -16,7 +16,7 @@ def _seed_vault(tmp_path: Path, files: dict[str, str]) -> Path:
 
 def test_validate_rejects_missing_src(tmp_path):
     vault = _seed_vault(tmp_path, {})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "does-not-exist.md", "dst": "new.md"}]
     )
@@ -26,7 +26,7 @@ def test_validate_rejects_missing_src(tmp_path):
 
 def test_validate_rejects_dst_collision(tmp_path):
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n", "B.md": "---\ntitle: B\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "A.md", "dst": "B.md"}]
     )
@@ -36,7 +36,7 @@ def test_validate_rejects_dst_collision(tmp_path):
 
 def test_validate_rejects_path_traversal(tmp_path):
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "A.md", "dst": "../escape.md"}]
     )
@@ -46,7 +46,7 @@ def test_validate_rejects_path_traversal(tmp_path):
 
 def test_validate_rejects_system_path(tmp_path):
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "A.md", "dst": "_config/settings.md"}]
     )
@@ -56,7 +56,7 @@ def test_validate_rejects_system_path(tmp_path):
 
 def test_validate_rejects_self_move(tmp_path):
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "A.md", "dst": "A.md"}]
     )
@@ -65,7 +65,7 @@ def test_validate_rejects_self_move(tmp_path):
 
 def test_validate_rejects_duplicate_src_in_batch(tmp_path):
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations([
         {"type": "move", "src": "A.md", "dst": "B.md"},
         {"type": "move", "src": "A.md", "dst": "C.md"},
@@ -77,7 +77,7 @@ def test_validate_rejects_duplicate_src_in_batch(tmp_path):
 def test_validate_simulates_execution_state(tmp_path):
     """If op 1 moves A to B, op 2 can reference B (it's produced by op 1)."""
     vault = _seed_vault(tmp_path, {"A.md": "---\ntitle: A\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations([
         {"type": "move", "src": "A.md", "dst": "B.md"},
         {"type": "move", "src": "B.md", "dst": "C.md"},
@@ -90,7 +90,7 @@ def test_validate_passes_valid_batch(tmp_path):
         "A.md": "---\ntitle: A\n---\n",
         "C.md": "---\ntitle: C\n---\n",
     })
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations([
         {"type": "move", "src": "A.md", "dst": "AI-Agents/renamed-a.md"},
     ])
@@ -104,7 +104,7 @@ def test_count_references_finds_markdown_links(tmp_path):
         "C.md": "---\ntitle: C\n---\n\nNo link here\n",
         "target.md": "---\ntitle: Target\n---\n\n",
     })
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     count = reorg.count_references(["target.md"])
     assert count == 2
 
@@ -113,17 +113,17 @@ def test_count_references_ignores_literal_prose(tmp_path):
     vault = _seed_vault(tmp_path, {
         "A.md": "---\ntitle: A\n---\n\nSomewhere I mention target.md in prose but not as a link.\n",
     })
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     count = reorg.count_references(["target.md"])
     assert count == 0
 
 
-def test_count_references_skips_raw_archived(tmp_path):
+def test_count_references_skips_sources(tmp_path):
     vault = _seed_vault(tmp_path, {
         "A.md": "---\n---\n\n[x](target.md)\n",
-        "raw/archived/B.md": "---\n---\n\n[y](target.md)\n",
+        "sources/B.md": "---\n---\n\n[y](target.md)\n",
     })
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     count = reorg.count_references(["target.md"])
     assert count == 1
 
@@ -139,7 +139,7 @@ def test_execute_move_renames_file_and_rewrites_links(tmp_path):
     wiki = MagicMock()
     wiki.git_commit = MagicMock()
     wiki.rebuild_index = MagicMock()
-    reorg = Reorganizer(vault_path=vault, wiki=wiki, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=wiki, articles=None)
 
     ops = [{"type": "move", "src": "AI-Agents/old-name.md", "dst": "AI-Agents/new-name.md"}]
     results = reorg.execute_operations(ops)
@@ -164,7 +164,7 @@ def test_execute_move_handles_zero_references(tmp_path):
         "Lonely.md": "---\ntitle: Lonely\n---\n\nNo one links to me.\n",
     })
     wiki = MagicMock()
-    reorg = Reorganizer(vault_path=vault, wiki=wiki, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=wiki, articles=None)
 
     results = reorg.execute_operations([
         {"type": "move", "src": "Lonely.md", "dst": "Renamed.md"},
@@ -181,7 +181,7 @@ def test_execute_move_partial_failure_isolation(tmp_path):
         "B.md": "---\n---\n",
     })
     wiki = MagicMock()
-    reorg = Reorganizer(vault_path=vault, wiki=wiki, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=wiki, articles=None)
 
     # The second op's src doesn't exist. execute_operations bypasses
     # pre-validation (which would catch this); we're testing that the
@@ -194,77 +194,6 @@ def test_execute_move_partial_failure_isolation(tmp_path):
     assert results[0]["status"] == "ok"
     assert results[1]["status"] == "failed"
     assert (vault / "A-new.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_execute_merge_folds_src_into_dst(tmp_path):
-    """Merge delegates to compiler.merge_into_existing, then archives
-    src and rewrites references."""
-    vault = _seed_vault(tmp_path, {
-        "AI-Security/src.md": "---\ntitle: Src\n---\n\nSrc body.\n",
-        "AI-Security/dst.md": "---\ntitle: Dst\n---\n\nDst body.\n",
-        "Other.md": "---\n---\n\nLinks to [x](AI-Security/src.md) here.\n",
-    })
-    (vault / "raw" / "archived").mkdir(parents=True)
-
-    wiki = MagicMock()
-    wiki.git_commit = MagicMock()
-    wiki.rebuild_index = MagicMock()
-
-    compiler = MagicMock()
-    async def fake_merge(new_content, new_title, existing_article_path):
-        return {
-            "status": "merged",
-            "title": "Dst",
-            "article_path_rel": existing_article_path,
-        }
-    compiler.merge_into_existing = fake_merge
-
-    reorg = Reorganizer(vault_path=vault, wiki=wiki, compiler=compiler)
-    ops = [{"type": "merge", "src": "AI-Security/src.md", "dst": "AI-Security/dst.md"}]
-    results = await reorg.execute_operations_async(ops)
-
-    assert not (vault / "AI-Security/src.md").exists()
-    assert (vault / "AI-Security/dst.md").exists()
-    other = (vault / "Other.md").read_text()
-    assert "(AI-Security/dst.md)" in other
-    assert "(AI-Security/src.md)" not in other
-    assert results[0]["status"] == "ok"
-    assert results[0]["op"] == "merge"
-    assert results[0]["references_rewritten"] == 1
-
-
-@pytest.mark.asyncio
-async def test_execute_merge_leaves_files_on_insufficient(tmp_path):
-    """If merge_into_existing returns insufficient, src and dst stay,
-    references are NOT rewritten."""
-    vault = _seed_vault(tmp_path, {
-        "src.md": "---\n---\n",
-        "dst.md": "---\n---\n",
-        "Other.md": "---\n---\n\n[x](src.md)\n",
-    })
-    (vault / "raw" / "archived").mkdir(parents=True)
-
-    wiki = MagicMock()
-    compiler = MagicMock()
-    async def fake_merge(new_content, new_title, existing_article_path):
-        return {
-            "status": "insufficient",
-            "title": "t",
-            "article_path_rel": existing_article_path,
-            "reason": "LLM refused",
-        }
-    compiler.merge_into_existing = fake_merge
-
-    reorg = Reorganizer(vault_path=vault, wiki=wiki, compiler=compiler)
-    ops = [{"type": "merge", "src": "src.md", "dst": "dst.md"}]
-    results = await reorg.execute_operations_async(ops)
-
-    assert (vault / "src.md").exists()
-    assert (vault / "dst.md").exists()
-    assert "(src.md)" in (vault / "Other.md").read_text()
-    assert results[0]["status"] == "insufficient"
-    assert results[0]["references_rewritten"] == 0
 
 
 @pytest.mark.asyncio
@@ -287,7 +216,7 @@ async def test_execute_operations_async_triggers_reindex(tmp_path):
         "job_id": "rj1", "status": "queued",
     })
 
-    reorg = Reorganizer(vault_path=tmp_path, wiki=wiki, compiler=None, retrieval=retrieval)
+    reorg = Reorganizer(vault_path=tmp_path, wiki=wiki, articles=None, retrieval=retrieval)
     per_op = await reorg.execute_operations_async([
         {"type": "move", "src": "Research/old.md", "dst": "Research/new.md"},
     ])
@@ -307,7 +236,7 @@ def test_reorganizer_constructor_default_retrieval_is_none():
     from pathlib import Path
     from unittest.mock import MagicMock
     from pal.reorg import Reorganizer
-    r = Reorganizer(vault_path=Path("/tmp"), wiki=MagicMock(), compiler=None)
+    r = Reorganizer(vault_path=Path("/tmp"), wiki=MagicMock(), articles=None)
     assert r.retrieval is None
 
 
@@ -338,7 +267,7 @@ async def test_batch_symlink_dst_escape_file_stays_in_vault(tmp_path: Path):
     the error string."""
     vault, outside = _make_vault_with_outside(tmp_path)
     (vault / "link").symlink_to(outside)
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     ops = [{"type": "move", "src": "notes/secret.md", "dst": "link/escaped.md"}]
     errors = reorg.validate_operations(ops)
     if not errors:
@@ -354,7 +283,7 @@ async def test_batch_symlink_src_escape_host_file_untouched(tmp_path: Path):
     vault, outside = _make_vault_with_outside(tmp_path)
     (outside / "host_secret.md").write_text("host secret")
     (vault / "sneaky.md").symlink_to(outside / "host_secret.md")
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     ops = [{"type": "move", "src": "sneaky.md", "dst": "notes/stolen.md"}]
     errors = reorg.validate_operations(ops)
     if not errors:
@@ -369,7 +298,7 @@ def test_batch_validate_rejects_symlink_dst_before_approval(tmp_path: Path):
     never reaches the approval prompt."""
     vault, outside = _make_vault_with_outside(tmp_path)
     (vault / "link").symlink_to(outside)
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "notes/secret.md", "dst": "link/escaped.md"}]
     )
@@ -391,7 +320,7 @@ def test_batch_validate_agrees_with_move_single_rejections(tmp_path: Path, tmp_p
     (outside / "host_secret.md").write_text("host secret")
     (vault / "sneaky.md").symlink_to(outside / "host_secret.md")
     abs_target = tmp_path_factory.mktemp("abs") / "abs_escape.md"
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     cases = [
         ("notes/secret.md", "../escaped.md"),
         ("notes/secret.md", str(abs_target)),
@@ -410,16 +339,16 @@ def test_batch_validate_agrees_with_move_single_rejections(tmp_path: Path, tmp_p
         )
 
 
-def test_batch_validate_rejects_raw_component(tmp_path: Path):
-    """raw/ is a system directory: move_single blocks it, and the batch
-    gate must agree (the raw decision of R6b)."""
+def test_batch_validate_rejects_sources(tmp_path: Path):
+    """sources/ is off limits: move_single blocks it, and the batch gate
+    must agree, however the path is spelled."""
     vault = _seed_vault(tmp_path, {"A.md": "---\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     assert reorg.validate_operations(
-        [{"type": "move", "src": "A.md", "dst": "raw/A.md"}]
+        [{"type": "move", "src": "A.md", "dst": "sources/A.md"}]
     )
     assert reorg.validate_operations(
-        [{"type": "move", "src": "A.md", "dst": "notes/raw/A.md"}]
+        [{"type": "move", "src": "A.md", "dst": "notes/../sources/A.md"}]
     )
 
 
@@ -427,7 +356,7 @@ def test_batch_validate_allows_nested_new_parent_dirs(tmp_path: Path):
     """A dst whose parent directories do not exist yet must still validate:
     resolution is non-strict and the move creates the parents afterwards."""
     vault, _ = _make_vault_with_outside(tmp_path)
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "notes/secret.md", "dst": "Deep/Nested/Dir/secret.md"}]
     )
@@ -441,18 +370,17 @@ def test_batch_validate_allows_inner_dotdot_staying_inside(tmp_path: Path):
     kernel can only walk `..` through directories that exist.)"""
     vault, _ = _make_vault_with_outside(tmp_path)
     (vault / "notes" / "sub").mkdir()
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "notes/sub/../secret.md", "dst": "notes/moved.md"}]
     )
     assert errors == []
 
 
-def test_batch_validate_allows_directory_named_drawer(tmp_path: Path):
-    """A directory merely containing 'raw' as a substring (drawer) is not
-    a raw/ component and must validate."""
+def test_batch_validate_allows_ordinary_directory(tmp_path: Path):
+    """An ordinary directory must validate."""
     vault = _seed_vault(tmp_path, {"drawer/note.md": "---\n---\n"})
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations(
         [{"type": "move", "src": "drawer/note.md", "dst": "drawer/renamed.md"}]
     )
@@ -465,7 +393,7 @@ def test_batch_validate_allows_multi_op_legit_batch(tmp_path: Path):
         "B.md": "---\n---\n",
         "C.md": "---\n---\n",
     })
-    reorg = Reorganizer(vault_path=vault, wiki=None, compiler=None)
+    reorg = Reorganizer(vault_path=vault, wiki=None, articles=None)
     errors = reorg.validate_operations([
         {"type": "move", "src": "A.md", "dst": "Topics/A.md"},
         {"type": "move", "src": "B.md", "dst": "Topics/sub/B.md"},

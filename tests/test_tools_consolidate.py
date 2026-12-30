@@ -24,11 +24,11 @@ class _Agent:
         self,
         vault_path,
         approval_registry=None,
-        consolidator=None,
+        articles=None,
     ):
         self.config = _Config(vault_path)
         self.approval_registry = approval_registry
-        self.consolidator = consolidator
+        self.articles = articles
 
 
 def _ctx(agent, emit=None):
@@ -197,31 +197,23 @@ async def test_consolidate_happy_path(tmp_path):
     )
     registry.approve(pid)
 
-    consolidator = MagicMock()
-    consolidator.consolidate = AsyncMock(return_value={
-        "status": "ok",
-        "target_path": "Security/Combined.md",
-        "vault_exists": True,
-    })
+    articles = MagicMock()
+    articles.combine = AsyncMock(return_value={"status": "created"})
 
-    agent = _Agent(tmp_path, approval_registry=registry, consolidator=consolidator)
+    agent = _Agent(tmp_path, approval_registry=registry, articles=articles)
     result = await Consolidate().run({"proposal_id": pid}, _ctx(agent))
     parsed = json.loads(result)
-    assert parsed["status"] == "ok"
-    assert parsed["vault_exists"] is True
-    assert "_note" in parsed
+    assert parsed["status"] == "created"
     assert registry.get(pid).status == "consumed"
-    consolidator.consolidate.assert_awaited_once_with(
-        source_paths=["Security/a.md", "Security/b.md"],
-        target_path="Security/Combined.md",
-        target_title="Combined",
+    articles.combine.assert_awaited_once_with(
+        ["Security/a.md", "Security/b.md"], "Security/Combined.md", "Combined",
     )
 
 
 async def test_consolidate_missing_proposal_id(tmp_path):
     from agent_core.approval_registry import ApprovalRegistry
 
-    agent = _Agent(tmp_path, approval_registry=ApprovalRegistry(), consolidator=MagicMock())
+    agent = _Agent(tmp_path, approval_registry=ApprovalRegistry(), articles=MagicMock())
     result = await Consolidate().run({}, _ctx(agent))
     assert "Error" in result and "proposal_id" in result
 
@@ -229,7 +221,7 @@ async def test_consolidate_missing_proposal_id(tmp_path):
 async def test_consolidate_unknown_proposal(tmp_path):
     from agent_core.approval_registry import ApprovalRegistry
 
-    agent = _Agent(tmp_path, approval_registry=ApprovalRegistry(), consolidator=MagicMock())
+    agent = _Agent(tmp_path, approval_registry=ApprovalRegistry(), articles=MagicMock())
     result = await Consolidate().run({"proposal_id": "does-not-exist"}, _ctx(agent))
     assert "unknown proposal_id" in result.lower()
 
@@ -241,7 +233,7 @@ async def test_consolidate_wrong_kind(tmp_path):
     pid = registry.create_proposal(kind="compile", summary_paths=["a.md"], rationale="r")
     registry.approve(pid)
 
-    agent = _Agent(tmp_path, approval_registry=registry, consolidator=MagicMock())
+    agent = _Agent(tmp_path, approval_registry=registry, articles=MagicMock())
     result = await Consolidate().run({"proposal_id": pid}, _ctx(agent))
     assert "not a consolidate proposal" in result.lower()
 
@@ -257,7 +249,7 @@ async def test_consolidate_pending_proposal(tmp_path):
         target_title="C",
         rationale="r",
     )
-    agent = _Agent(tmp_path, approval_registry=registry, consolidator=MagicMock())
+    agent = _Agent(tmp_path, approval_registry=registry, articles=MagicMock())
     result = await Consolidate().run({"proposal_id": pid}, _ctx(agent))
     assert "not approved" in result.lower()
 
@@ -276,15 +268,15 @@ async def test_consolidate_consumed_proposal(tmp_path):
     registry.approve(pid)
     registry.consume(pid)
 
-    consolidator = MagicMock()
-    consolidator.consolidate = AsyncMock(return_value={"status": "ok", "target_path": "c.md", "vault_exists": True})
-    agent = _Agent(tmp_path, approval_registry=registry, consolidator=consolidator)
+    articles = MagicMock()
+    articles.combine = AsyncMock(return_value={"status": "created"})
+    agent = _Agent(tmp_path, approval_registry=registry, articles=articles)
     result = await Consolidate().run({"proposal_id": pid}, _ctx(agent))
     assert "already used" in result.lower() or "consumed" in result.lower()
 
 
 async def test_consolidate_no_managers(tmp_path):
-    agent = _Agent(tmp_path, approval_registry=None, consolidator=None)
+    agent = _Agent(tmp_path, approval_registry=None, articles=None)
     result = await Consolidate().run({"proposal_id": "p"}, _ctx(agent))
     assert "not available" in result.lower()
 
@@ -302,13 +294,11 @@ async def test_consolidate_exception_produces_error_outcome(tmp_path):
     )
     registry.approve(pid)
 
-    consolidator = MagicMock()
-    consolidator.consolidate = AsyncMock(side_effect=RuntimeError("disk full"))
+    articles = MagicMock()
+    articles.combine = AsyncMock(side_effect=RuntimeError("disk full"))
 
-    agent = _Agent(tmp_path, approval_registry=registry, consolidator=consolidator)
+    agent = _Agent(tmp_path, approval_registry=registry, articles=articles)
     result = await Consolidate().run({"proposal_id": pid}, _ctx(agent))
     parsed = json.loads(result)
     assert parsed["status"] == "error"
     assert "disk full" in parsed["reason"]
-    assert parsed["vault_exists"] is False
-    assert "_note" in parsed

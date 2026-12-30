@@ -16,11 +16,13 @@ class ProposeConsolidate(Tool):
     name = "propose_consolidate"
     description = (
         "Propose synthesizing 2+ existing wiki articles into a new article. "
-        "Use when the user wants to merge or combine already-promoted articles "
-        "(not raw summaries — use compile_batch for raw/summaries/). Blocks until "
+        "Use when the user wants a new article that covers several. To fold one "
+        "article into another that stays, use propose_reorg with a merge. "
+        "(for sources, use write_article). The new article is written from all of "
+        "their sources. Blocks until "
         "the user approves, declines, or edits. After approval, immediately call "
         "consolidate(proposal_id). Source articles are NOT deleted by this tool; "
-        "after consolidation completes, propose_reorg can archive them."
+        "leave them in place unless the user asks for them to be deleted."
     )
     parameters = {
         "type": "object",
@@ -28,11 +30,11 @@ class ProposeConsolidate(Tool):
             "source_paths": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Existing article paths to fuse (at least two). Must not be in raw/ or system dirs.",
+                "description": "Existing article paths under articles/ to combine (at least two).",
             },
             "target_path": {
                 "type": "string",
-                "description": "New article path (must not exist, must not start with raw/ or _).",
+                "description": "New article path: articles/<topic>/<name>.md. Must not exist.",
             },
             "target_title": {
                 "type": "string",
@@ -118,7 +120,7 @@ class Consolidate(Tool):
     description = (
         "Execute a consolidate previously approved via propose_consolidate. "
         "Takes a proposal_id. Fails if not approved, already used, or expired. "
-        "Returns a structured report including vault_exists for the target."
+        "Returns the same JSON as write_article."
     )
     parameters = {
         "type": "object",
@@ -130,13 +132,13 @@ class Consolidate(Tool):
         },
         "required": ["proposal_id"],
     }
-    requires = ("approval_registry", "consolidator")
+    requires = ("approval_registry", "articles")
 
     async def run(self, args: dict, ctx: "HandlerContext") -> str:
         proposal_id = (args.get("proposal_id") or "").strip()
         if not proposal_id:
             return "Error: 'proposal_id' parameter is required."
-        if ctx.agent.approval_registry is None or ctx.agent.consolidator is None:
+        if ctx.agent.approval_registry is None or ctx.agent.articles is None:
             return "Error: consolidate execution is not available in this session."
 
         ar = ctx.agent.approval_registry
@@ -160,20 +162,14 @@ class Consolidate(Tool):
         ar.consume(proposal_id)
 
         try:
-            outcome = await ctx.agent.consolidator.consolidate(
-                source_paths=list(proposal.summary_paths or []),
-                target_path=proposal.target_path or "",
-                target_title=proposal.target_title or "",
+            outcome = await ctx.agent.articles.combine(
+                list(proposal.summary_paths or []),
+                proposal.target_path or "",
+                proposal.target_title or "",
             )
         except Exception as exc:
             outcome = {
                 "status": "error",
-                "target_path": proposal.target_path or "",
                 "reason": f"{type(exc).__name__}: {exc}",
-                "vault_exists": False,
             }
-
-        outcome["_note"] = (
-            "Trust vault_exists: if false, the target file was not written to disk."
-        )
         return json.dumps(outcome)

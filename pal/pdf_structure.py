@@ -347,7 +347,7 @@ class DetectionResult:
 
     `method` names which tier won. `boundaries` is empty iff method is
     'single-file', signaling the caller should write the whole markdown
-    as one raw/sources/<slug>/full.md file.
+    as one sources/<slug>/full.md file.
     """
     method: Literal["toc", "typography", "llm-toc", "single-file"]
     boundaries: list[ChapterBoundary]

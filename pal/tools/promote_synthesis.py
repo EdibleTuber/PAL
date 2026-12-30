@@ -28,13 +28,13 @@ class PromoteSynthesisProposal(Tool):
     name = "propose_promote_synthesis"
     description = (
         "Propose promoting a chat-derived synthesis note (or an existing "
-        "orphan note in raw/notes/) into a wiki article. The note body "
+        "orphan note in notes/) into a wiki article. The note body "
         "becomes the compiled truth directly (no LLM re-extraction). "
-        "Required: a synthesis note already at raw/notes/<slug>.md "
+        "Required: a synthesis note already at notes/<slug>.md "
         "containing ## Overview and ## Key Concepts sections. Blocks for "
         "user approval; on approval, writes a chat-derived summary and "
         "invokes the chat-aware compile path. Source path must be a file "
-        "directly under raw/notes/."
+        "directly under notes/."
     )
     parameters = {
         "type": "object",
@@ -49,17 +49,17 @@ class PromoteSynthesisProposal(Tool):
             },
             "note_path": {
                 "type": "string",
-                "description": "Path to synthesis note under raw/notes/ (e.g. 'raw/notes/foo.md').",
+                "description": "Path to synthesis note under notes/ (e.g. 'notes/foo.md').",
             },
         },
         "required": ["title", "rationale", "note_path"],
     }
-    requires = ("approval_registry", "compiler")
+    requires = ("approval_registry", "articles")
 
     async def run(self, args: dict, ctx: "HandlerContext") -> str:
         from pal.protocol import PromoteSynthesisProposalMessage
 
-        if ctx.agent.approval_registry is None or ctx.agent.compiler is None:
+        if ctx.agent.approval_registry is None or ctx.agent.articles is None:
             return "Error: promote_synthesis is not available in this session."
 
         title = (args.get("title") or "").strip()
@@ -73,13 +73,13 @@ class PromoteSynthesisProposal(Tool):
         if not note_path:
             return "Error: 'note_path' parameter is required."
 
-        # Path discipline: must be under raw/notes/, no traversal.
+        # Path discipline: must be under notes/, no traversal.
         if ".." in note_path.split("/") or note_path.startswith("/"):
             return json.dumps({"status": "invalid_path", "reason": f"Invalid note_path: {note_path}"})
-        if not note_path.startswith("raw/notes/"):
+        if not note_path.startswith("notes/"):
             return json.dumps({
                 "status": "invalid_path",
-                "reason": "note_path must be under raw/notes/",
+                "reason": "note_path must be under notes/",
             })
 
         vault_path = ctx.agent.config.vault_path
@@ -134,42 +134,8 @@ class PromoteSynthesisProposal(Tool):
 
         ar.consume(proposal_id)
 
-        # Write the chat-derived summary file.
-        note_hash = hashlib.sha1(note_body.encode("utf-8")).hexdigest()
-        summary_rel = f"raw/summaries/{slug}.md"
-        summary_full = vault_path / summary_rel
-        if summary_full.exists():
-            return json.dumps({
-                "status": "summary_collision",
-                "reason": f"raw/summaries/{slug}.md already exists; pick a different title",
-            })
-        summary_full.parent.mkdir(parents=True, exist_ok=True)
-
-        summary_meta = {
-            "title": title,
-            "source_file": note_path,
-            "source_url": "",
-            "source_type": "chat",
-            "source_hash": note_hash,
-            "source_raw": note_path,
-        }
-        summary_text = serialize_frontmatter(summary_meta, note_body)
-        summary_full.write_text(summary_text)
-
         try:
-            outcome = await ctx.agent.compiler.compile_chat_synthesis(summary_rel)
+            outcome = await ctx.agent.articles.promote_note(note_path, title)
         except Exception as exc:
-            outcome = {
-                "status": "error",
-                "title": title,
-                "reason": f"{type(exc).__name__}: {exc}",
-            }
-
-        outcome["_note"] = (
-            "Trust article_path_rel; if vault_exists is false (when set), the "
-            "file was not written to disk."
-        )
-        article_rel = outcome.get("article_path_rel")
-        if article_rel:
-            outcome["vault_exists"] = (vault_path / article_rel).exists()
+            outcome = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
         return json.dumps(outcome)

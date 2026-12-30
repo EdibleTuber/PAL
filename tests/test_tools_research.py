@@ -158,8 +158,7 @@ async def test_research_topic_runs_approved_proposal(tmp_path):
     ar.consume = MagicMock()
 
     report = MagicMock()
-    report.total_summarized = 2
-    report.total_fetched = 3
+    report.total_saved = 3
     report.total_failed = 1
     report.results = []
 
@@ -167,13 +166,15 @@ async def test_research_topic_runs_approved_proposal(tmp_path):
     researcher.research_topics = AsyncMock(return_value=report)
 
     agent = _Agent(tmp_path, approval_registry=ar, researcher=researcher)
+    agent.wiki = MagicMock()
     result = await ResearchTopic().run(
         {"proposal_id": "p-1"}, _ctx(agent),
     )
     ar.consume.assert_called_once_with("p-1")
     researcher.research_topics.assert_awaited_once_with(["X"], depth=3)
     assert "Research complete" in result
-    assert "2 summarized" in result and "3 fetched" in result
+    agent.wiki.git_commit.assert_called_once()
+    assert "3 sources saved" in result
 
 
 async def test_research_topic_unknown_proposal(tmp_path):

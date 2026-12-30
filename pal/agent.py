@@ -1,6 +1,6 @@
 """PALAgent: PAL's agent_core Agent subclass.
 
-Owns the PAL-specific infrastructure (wiki, categorizer, researcher, compiler,
+Owns the PAL-specific infrastructure (wiki, categorizer, researcher, articles,
 tool executor, prompt builder, learning scanner) and implements the
 chat/command/system-prompt extension points for the agent_core daemon.
 
@@ -36,26 +36,22 @@ from pal.commands import (
 )
 from pal.tools import (
     AddLearning,
-    CompileBatch as ToolCompileBatch,
-    CompileSummary,
     Consolidate,
     CreateFile,
     DeleteFile,
     EditFile,
     MoveFile,
-    ProposeCompileBatch,
     ProposeConsolidate,
     ProposePromote,
     ProposeReorg,
     ProposeResearch,
-    ProposeUrlFix,
     PromoteSynthesisProposal,
     Reorg,
     ReplaceInFile,
     ResearchTopic,
     UpdateScratch,
-    UrlFix,
     WaitForReindex,
+    WriteArticle,
 )
 from agent_core.scratchpad import ScratchpadTooLarge
 from pal.prompts.system import PAL_BASE_PROMPT
@@ -99,41 +95,11 @@ async def handle_scratch(scratchpad, text: str) -> str:
     return f"Note added ({len(appended)} bytes)."
 
 
-class _BasePALPromptAdapter:
-    """Thin adapter passed to Compiler and Consolidator.
-
-    Those classes call `prompt_builder.build()` (no channel context) to get a
-    base system prompt for their own inference calls. After PR6 there is no
-    longer a PAL-owned SystemPromptBuilder; this adapter assembles the same
-    content from PAL_BASE_PROMPT + profile + wisdom, mirroring what the old
-    PAL SystemPromptBuilder.build() produced when called with no args.
-
-    Constructed during setup() — before _attach_registries — so it holds
-    profile/wisdom directly (both are populated before setup() runs) rather
-    than depending on the framework prompt_builder attr.
-    """
-
-    def __init__(self, profile, wisdom) -> None:
-        self._profile = profile
-        self._wisdom = wisdom
-
-    def build(self) -> str:
-        sections = [PAL_BASE_PROMPT]
-        profile_body = self._profile.read()
-        if profile_body:
-            sections.append(f"## About the User\n\n{profile_body}")
-        wisdom_bodies = self._wisdom.bodies()
-        if wisdom_bodies:
-            wisdom_text = "\n".join(f"- {b}" for b in wisdom_bodies)
-            sections.append(f"## Active Wisdom\n\n{wisdom_text}")
-        return "\n\n".join(sections)
-
-
 class PALAgent(Agent):
     """The PAL agent. Subclass of agent_core.agent.Agent.
 
     `setup()` constructs PAL-specific infrastructure (wiki, prompt builder,
-    categorizer, fetcher, converter, researcher, compiler, tool executor,
+    categorizer, fetcher, converter, researcher, articles, tool executor,
     learning scanner). Per-turn objects whose construction requires the
     client `writer` (e.g. progress/proposal callbacks) are wired with no-op
     placeholders here and rebuilt or overridden per-turn in handle_chat
@@ -151,9 +117,8 @@ class PALAgent(Agent):
     # BUILTIN_COMMANDS are unioned in automatically by run_daemon._attach_registries.
     tools = [EditFile, CreateFile, MoveFile, DeleteFile, ReplaceInFile,
              ProposeResearch, ResearchTopic,
-             CompileSummary, ProposeCompileBatch, ToolCompileBatch,
+             WriteArticle,
              ProposeConsolidate, Consolidate,
-             ProposeUrlFix, UrlFix,
              ProposeReorg, ProposePromote, Reorg,
              PromoteSynthesisProposal,
              WaitForReindex,
@@ -198,9 +163,8 @@ class PALAgent(Agent):
         # owns the call.
         self.allowlist.seed()
 
+        from pal.articles import ArticleStore
         from pal.categorizer import Categorizer
-        from pal.compiler import Compiler
-        from pal.consolidator import Consolidator
         from pal.reorg import Reorganizer
         from pal.researcher import Researcher
         from pal.wiki import WikiManager
@@ -235,7 +199,7 @@ class PALAgent(Agent):
             self.batch_inference if self.batch_inference is not None else self.inference
         )
 
-        # Categorizer: routes raw summaries to vault categories. Uses
+        # Categorizer: picks the topic folder for a new article. Uses
         # the batch client when available.
         self.categorizer = Categorizer(effective_batch)
 
@@ -247,33 +211,25 @@ class PALAgent(Agent):
         )
         self.converter = DocumentConverter()
 
-        # Researcher: search -> fetch -> summarize pipeline. The progress
+        # Researcher: search -> fetch -> save pipeline. The progress
         # callback is wired per-turn in handle_chat (Task 16) because it
         # writes to the connected client. Default is None (no progress
         # emission); handle_chat rebuilds with a writer-aware callback.
         self.researcher = Researcher(
             websearch=self.websearch,
             fetcher=self.fetcher,
-            inference=effective_batch,
             vault_path=config.vault_path,
+            retrieval=self.retrieval,
             on_progress=None,
-            max_body_chars=config.max_inference_body_chars,
         )
 
-        # Adapter used by Compiler and Consolidator for their own inference
-        # calls (no channel context needed — just base prose + profile/wisdom).
-        _prompt_adapter = _BasePALPromptAdapter(
-            profile=self.profile,
-            wisdom=self.wisdom,
-        )
-
-        # Compiler: promotes raw summaries into vault articles.
-        self.compiler = Compiler(
+        # Writes articles from sources. Used by the write_article, consolidate,
+        # reorg and promote tools.
+        self.articles = ArticleStore(
             vault_path=config.vault_path,
             wiki=self.wiki,
             inference=effective_batch,
             categorizer=self.categorizer,
-            prompt_builder=_prompt_adapter,
             retrieval=self.retrieval,
             max_body_chars=config.max_inference_body_chars,
         )
@@ -282,18 +238,8 @@ class PALAgent(Agent):
         self.reorganizer = Reorganizer(
             vault_path=config.vault_path,
             wiki=self.wiki,
-            compiler=self.compiler,
+            articles=self.articles,
             retrieval=self.retrieval,
-        )
-
-        # Consolidator: fuses 2+ existing articles into a new article.
-        self.consolidator = Consolidator(
-            vault_path=config.vault_path,
-            wiki=self.wiki,
-            inference=effective_batch,
-            prompt_builder=_prompt_adapter,
-            retrieval=self.retrieval,
-            max_body_chars=config.max_inference_body_chars,
         )
 
         # Learning scanner: surfaces durable-lesson candidates after each
@@ -596,11 +542,8 @@ class PALAgent(Agent):
                         + refusal_note(tc.name, ctx),
                     )
 
-                if research_stopped(ctx):
-                    stop_msg = (
-                        "The research wasn't approved, so I've stopped. "
-                        "What would you like me to do instead?"
-                    )
+                if stopped := research_stopped(ctx):
+                    stop_msg = stopped
                     break
 
                 # Re-read in case an update_scratch tool call modified the file.

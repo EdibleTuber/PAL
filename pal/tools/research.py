@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -18,48 +19,62 @@ _REFUSED_INSTRUCTION = (
 )
 
 
-def research_stopped(ctx) -> bool:
-    """True once the model has proposed research again after a refusal.
+_SEARCH_DOWN_INSTRUCTION = (
+    "Web search is not working. Do not propose more research in this turn, and "
+    "do not write from general knowledge instead. Tell the user what failed."
+)
+
+
+def research_stopped(ctx) -> str:
+    """What to tell the user once the model proposes research again after a
+    refusal or a failed search. Empty while it has not.
 
     The state lives on ctx because the daemon builds one per message: it resets
     with the user's next message and cannot reach another channel's turn.
     """
-    return getattr(ctx, "research_stopped", False) is True
+    reason = getattr(ctx, "research_stopped", "")
+    return reason if isinstance(reason, str) else ""
 
 
 def refusal_note(tool_name: str, ctx) -> str:
     """The refusal instruction, for PAL to put outside the untrusted boundary."""
     if tool_name == "propose_research" and getattr(ctx, "research_refused", False) is True:
         return f"\n\n{_REFUSED_INSTRUCTION}"
+    if getattr(ctx, "search_down", False) is True and tool_name in (
+        "propose_research", "research_topic",
+    ):
+        return f"\n\n{_SEARCH_DOWN_INSTRUCTION}"
     return ""
 
 
-def _format_research_report(report, vault_path) -> str:
-    """Format a ResearchReport for the LLM. Preserves the exact shape from
-    pal._legacy_tools.ToolExecutor._format_research_report."""
+def _format_research_report(report) -> str:
+    """Format a ResearchReport for the LLM."""
     lines = [
-        f"Research complete: {report.total_summarized} summarized, "
-        f"{report.total_fetched} fetched, {report.total_failed} failed."
+        f"Research complete: {report.total_saved} sources saved, "
+        f"{report.total_failed} failed."
     ]
     for result in report.results:
         lines.append(f"\nTopic: {result.topic}")
         if result.refined_query:
             lines.append(f"  (refined query: {result.refined_query})")
-        if result.flagged:
+        if result.search_error:
+            lines.append(f"  ! search failed: {result.search_error}")
+        elif result.flagged:
             lines.append("  ! no usable results")
         for source in result.sources:
             marker = "+" if source.status == "ok" else "x"
             lines.append(f"  {marker} {source.title}")
             lines.append(f"    {source.url}")
-            if source.summary_path:
-                try:
-                    rel = source.summary_path.relative_to(vault_path)
-                    lines.append(f"    summary: {rel}")
-                except ValueError:
-                    lines.append(f"    summary: {source.summary_path}")
+            if source.path:
+                lines.append(f"    source: {source.path} ({source.saved})")
+            for path in source.outdated_articles:
+                lines.append(f"    this page changed; rewrite the article citing it: {path}")
             if source.error:
                 lines.append(f"    error: {source.error}")
     return "\n".join(lines)
+
+
+logger = logging.getLogger(__name__)
 
 
 class ProposeResearch(Tool):
@@ -125,8 +140,17 @@ class ProposeResearch(Tool):
         depth = max(1, min(depth, 10))
 
         if getattr(ctx, "research_refused", False) is True:
-            ctx.research_stopped = True
+            ctx.research_stopped = (
+                "The research wasn't approved, so I've stopped. "
+                "What would you like me to do instead?"
+            )
             return "Error: the user did not approve research in this turn."
+        if getattr(ctx, "search_down", False) is True:
+            ctx.research_stopped = (
+                "Web search isn't working right now, so I've stopped. "
+                "Nothing new was saved."
+            )
+            return "Error: web search is not working."
 
         ar = ctx.agent.approval_registry
 
@@ -188,8 +212,8 @@ class ResearchTopic(Tool):
     name = "research_topic"
     description = (
         "Execute a research run previously approved via "
-        "propose_research. Fetches URLs from SearxNG, summarizes "
-        "them, and saves summaries under raw/summaries/. Requires "
+        "propose_research. Fetches pages found by SearxNG and saves "
+        "the full text of each under sources/. Requires "
         "a proposal_id from an approved (unused, unexpired) "
         "proposal. Returns a structured report."
     )
@@ -203,7 +227,7 @@ class ResearchTopic(Tool):
         },
         "required": ["proposal_id"],
     }
-    requires = ("approval_registry", "researcher", "config")
+    requires = ("approval_registry", "researcher")
 
     async def run(self, args: dict, ctx: "HandlerContext") -> str:
         proposal_id = args.get("proposal_id", "").strip()
@@ -238,4 +262,15 @@ class ResearchTopic(Tool):
         except Exception as exc:
             return f"Research error: {exc}"
 
-        return _format_research_report(report, ctx.agent.config.vault_path)
+        if report.results and all(r.search_error for r in report.results):
+            ctx.search_down = True
+
+        # The vault's history then holds every version of a page that changed.
+        wiki = getattr(ctx.agent, "wiki", None)
+        if wiki is not None:
+            try:
+                wiki.git_commit(f"research: {', '.join(topics)}")
+            except Exception as exc:
+                logger.warning("git commit failed after research: %s", exc)
+
+        return _format_research_report(report)

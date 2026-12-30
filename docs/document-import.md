@@ -1,6 +1,6 @@
 # Document Import
 
-PAL can ingest local documents into the vault as grounded wiki articles.
+PAL can ingest local documents into the vault as sources.
 
 ## Supported Formats
 
@@ -8,15 +8,14 @@ PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV, and plain markdown.
 
 ## Workflow
 
-1. Place the file in `raw/` in your vault (any subdirectory under `raw/` works).
-2. Run `/import raw/filename.pdf` (or whatever the file type).
+1. Place the file in `_inbox/` in your vault.
+2. Run `/import filename.pdf` (or whatever the file type).
 3. PAL:
    - Converts the document to markdown (via `markitdown` + `pymupdf4llm` for PDFs)
    - For PDFs: detects chapter boundaries using a three-tier fallback (embedded TOC → typography → LLM-based TOC detection)
-   - Summarizes each chapter or section into `raw/summaries/`
-   - Compiles each summary into the vault's article format via `compile_batch`
-   - Categorizes each article into the best-fitting vault directory based on content
-   - Archives the source file to `raw/archived/` with a 30-day cleanup
+   - Saves the full text of each chapter or section under `sources/<document>/`, where it is searchable
+   - Moves the original file to `_inbox/done/`
+4. To get an article, ask PAL to write one from the imported sources.
 
 ## Chapter Detection (PDFs)
 
@@ -30,10 +29,10 @@ Tier 3 is the rare case — most well-structured PDFs never need it.
 
 ## Output
 
-Each imported chapter becomes its own article under the appropriate vault directory, following the standard article format (see [article-format.md](article-format.md)). The source PDF's path goes into each article's source metadata for provenance.
+Each chapter becomes one file in `sources/<document>/`. Articles can cite it like any other source (see [article-format.md](article-format.md)).
 
 ## Limitations
 
-- **No OCR pass**: scanned PDFs without embedded text produce empty summaries. Run OCR externally first.
+- **No OCR pass**: scanned PDFs without embedded text produce empty sources. Run OCR externally first.
 - **Table-heavy documents**: tables convert to markdown but complex layouts may lose structure.
 - **Very large documents**: the pipeline handles book-length PDFs, but expect minutes-per-chapter throughput depending on the model.

@@ -39,20 +39,20 @@ async def import_daemon(socket_path, mock_inference_server, tmp_path):
         pass
 
 
-def _place_csv_in_raw(vault: Path, name: str, content: str) -> str:
-    """Helper: place a CSV file in raw/ and return its relative path."""
-    raw_dir = vault / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = raw_dir / name
+def _place_csv(vault: Path, name: str, content: str) -> str:
+    """Helper: place a CSV file in _inbox/ and return its relative path."""
+    inbox = vault / "_inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    csv_path = inbox / name
     csv_path.write_text(content)
-    return f"raw/{name}"
+    return f"_inbox/{name}"
 
 
 @pytest.mark.asyncio
 async def test_import_csv_creates_article(import_daemon, socket_path, monkeypatch):
     daemon, vault = import_daemon
 
-    rel_path = _place_csv_in_raw(
+    rel_path = _place_csv(
         vault, "employees.csv",
         "Name,Role,Department\nAlice,Engineer,Platform\nBob,Designer,Product\n"
     )
@@ -60,15 +60,15 @@ async def test_import_csv_creates_article(import_daemon, socket_path, monkeypatc
     client = PalClient(socket_path)
     await client.connect()
     resp = await client.command("import", rel_path)
-    assert "raw/sources/employees/" in resp.text
+    assert "sources/employees/" in resp.text
     await client.close()
 
-    articles = list((vault / "raw" / "sources" / "employees").glob("*.md"))
+    articles = list((vault / "sources" / "employees").glob("*.md"))
     assert len(articles) >= 1
     content = articles[0].read_text()
     assert "Alice" in content
-    # Frontmatter should reflect raw-first shape.
-    assert "source_file: raw/employees.csv" in content
+    # Frontmatter should reflect source shape.
+    assert "source_file: _inbox/employees.csv" in content
     assert "source_type: csv" in content
     assert "detection_method: headings" in content
 
@@ -77,7 +77,7 @@ async def test_import_csv_creates_article(import_daemon, socket_path, monkeypatc
 async def test_import_archives_source(import_daemon, socket_path, monkeypatch):
     daemon, vault = import_daemon
 
-    rel_path = _place_csv_in_raw(
+    rel_path = _place_csv(
         vault, "data.csv",
         "a,b\n1,2\n"
     )
@@ -87,24 +87,24 @@ async def test_import_archives_source(import_daemon, socket_path, monkeypatch):
     resp = await client.command("import", rel_path)
     await client.close()
 
-    # Source has been moved to raw/archived/
+    # Source has been moved to _inbox/done/
     assert not (vault / rel_path).exists()
-    assert (vault / "raw" / "archived" / "data.csv").exists()
+    assert (vault / "_inbox" / "done" / "data.csv").exists()
     # Raw-sources output exists.
-    assert (vault / "raw" / "sources" / "data").exists()
+    assert (vault / "sources" / "data").exists()
 
 
 @pytest.mark.asyncio
-async def test_import_rejects_non_raw_path(import_daemon, socket_path):
+async def test_import_rejects_path_outside_the_inbox(import_daemon, socket_path):
     daemon, vault = import_daemon
 
-    # Create a file outside raw/
+    # Create a file outside _inbox/
     (vault / "Research").mkdir(parents=True, exist_ok=True)
     (vault / "Research" / "article.csv").write_text("A,B\n1,2\n")
 
     client = PalClient(socket_path)
     await client.connect()
-    with pytest.raises(RuntimeError, match="raw/"):
+    with pytest.raises(RuntimeError, match="_inbox/"):
         await client.command("import", "Research/article.csv")
     await client.close()
 
@@ -112,14 +112,14 @@ async def test_import_rejects_non_raw_path(import_daemon, socket_path):
 @pytest.mark.asyncio
 async def test_import_rejects_unsupported_format(import_daemon, socket_path):
     daemon, vault = import_daemon
-    raw_dir = vault / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    (raw_dir / "data.json").write_text('{"key": "value"}')
+    inbox = vault / "_inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / "data.json").write_text('{"key": "value"}')
 
     client = PalClient(socket_path)
     await client.connect()
     with pytest.raises(RuntimeError, match="Unsupported"):
-        await client.command("import", "raw/data.json")
+        await client.command("import", "_inbox/data.json")
     await client.close()
 
 
@@ -139,7 +139,7 @@ async def test_import_path_traversal(import_daemon, socket_path):
     client = PalClient(socket_path)
     await client.connect()
     with pytest.raises(RuntimeError, match="Invalid"):
-        await client.command("import", "raw/../../etc/passwd")
+        await client.command("import", "_inbox/../../etc/passwd")
     await client.close()
 
 
@@ -148,7 +148,7 @@ async def test_import_converts_underscores_to_hyphens_in_slug(import_daemon, soc
     """Filenames with underscores should produce hyphenated doc slugs."""
     daemon, vault = import_daemon
 
-    rel_path = _place_csv_in_raw(
+    rel_path = _place_csv(
         vault, "Agentic_Design_Patterns.csv",
         "Pattern,Description\nReAct,Reasoning and Acting\n"
     )
@@ -159,7 +159,7 @@ async def test_import_converts_underscores_to_hyphens_in_slug(import_daemon, soc
     await client.close()
 
     # The doc slug should hyphenate the underscored filename.
-    doc_dir = vault / "raw" / "sources" / "agentic-design-patterns"
+    doc_dir = vault / "sources" / "agentic-design-patterns"
     assert doc_dir.exists()
     articles = list(doc_dir.glob("*.md"))
     assert len(articles) >= 1
@@ -171,9 +171,9 @@ async def test_import_splits_multi_heading_document(import_daemon, socket_path, 
     daemon, vault = import_daemon
 
     # Create an HTML file with two H1 headings
-    raw_dir = vault / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    md_file = raw_dir / "multi-chapter.html"
+    inbox = vault / "_inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    md_file = inbox / "multi-chapter.html"
     md_file.write_text(
         "<html><body>"
         "<h1>Chapter One</h1><p>First chapter content with enough text to extract.</p>"
@@ -183,11 +183,11 @@ async def test_import_splits_multi_heading_document(import_daemon, socket_path, 
 
     client = PalClient(socket_path)
     await client.connect()
-    resp = await client.command("import", "raw/multi-chapter.html")
+    resp = await client.command("import", "_inbox/multi-chapter.html")
     await client.close()
 
-    # Should have created 2 articles under raw/sources/multi-chapter/
-    articles = list((vault / "raw" / "sources" / "multi-chapter").glob("*.md"))
+    # Should have created 2 articles under sources/multi-chapter/
+    articles = list((vault / "sources" / "multi-chapter").glob("*.md"))
     assert len(articles) == 2
     assert "2 section" in resp.text
 
@@ -197,14 +197,14 @@ async def test_import_single_chunk_still_works(import_daemon, socket_path, monke
     """A document with no headings still produces a single article."""
     daemon, vault = import_daemon
 
-    rel_path = _place_csv_in_raw(vault, "simple.csv", "A,B\n1,2\n3,4\n")
+    rel_path = _place_csv(vault, "simple.csv", "A,B\n1,2\n3,4\n")
 
     client = PalClient(socket_path)
     await client.connect()
     resp = await client.command("import", rel_path)
     await client.close()
 
-    articles = list((vault / "raw" / "sources" / "simple").glob("*.md"))
+    articles = list((vault / "sources" / "simple").glob("*.md"))
     assert len(articles) == 1
 
 
@@ -215,7 +215,7 @@ async def test_import_pdf_with_toc_produces_chapters(import_daemon, socket_path,
     daemon, vault = import_daemon
 
     # Build a synthetic PDF with a TOC and three trivial pages.
-    pdf_path_on_disk = vault / "raw" / "test-book.pdf"
+    pdf_path_on_disk = vault / "_inbox" / "test-book.pdf"
     pdf_path_on_disk.parent.mkdir(parents=True, exist_ok=True)
     doc = fitz.open()
     for i, title in enumerate(["Introduction page", "Pattern page", "Conclusion page"]):
@@ -232,18 +232,18 @@ async def test_import_pdf_with_toc_produces_chapters(import_daemon, socket_path,
 
     client = PalClient(socket_path)
     await client.connect()
-    resp = await client.command("import", "raw/test-book.pdf")
+    resp = await client.command("import", "_inbox/test-book.pdf")
     await client.close()
 
     assert "detection: toc" in resp.text
-    out_dir = vault / "raw" / "sources" / "test-book"
+    out_dir = vault / "sources" / "test-book"
     assert out_dir.exists()
     files = sorted(f.name for f in out_dir.glob("*.md"))
     assert files == ["01-introduction.md", "02-the-pattern.md", "03-conclusion.md"]
 
     # Archived source.
     assert not pdf_path_on_disk.exists()
-    assert (vault / "raw" / "archived" / "test-book.pdf").exists()
+    assert (vault / "_inbox" / "done" / "test-book.pdf").exists()
 
     # Frontmatter sanity on one chapter.
     first = (out_dir / "01-introduction.md").read_text()
@@ -263,7 +263,7 @@ async def test_import_pdf_llm_toc_fallback_runs_on_main(import_daemon, socket_pa
 
     # Build a synthetic PDF with no TOC and flat typography so both
     # tier-1 and tier-2 return None, forcing tier-3 LLM-TOC.
-    pdf_path = vault / "raw" / "no-structure.pdf"
+    pdf_path = vault / "_inbox" / "no-structure.pdf"
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     doc = fitz.open()
     for i in range(3):
@@ -316,7 +316,7 @@ async def test_import_pdf_llm_toc_fallback_runs_on_main(import_daemon, socket_pa
     try:
         client = PalClient(socket_path)
         await client.connect()
-        resp = await client.command("import", "raw/no-structure.pdf")
+        resp = await client.command("import", "_inbox/no-structure.pdf")
         await client.close()
     finally:
         monkeypatch_obj.undo()
@@ -333,7 +333,7 @@ def _build_flat_pdf(vault: Path, name: str) -> Path:
     structural detection return None, forcing tier-3 LLM-TOC."""
     import fitz
 
-    pdf_path = vault / "raw" / name
+    pdf_path = vault / "_inbox" / name
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     doc = fitz.open()
     for i in range(3):
@@ -404,7 +404,7 @@ async def test_import_pdf_unanswered_fallback_proposal_expires_to_single_file(
     started = loop.time()
     try:
         resp = await asyncio.wait_for(
-            client.command("import", "raw/never-answered.pdf"), timeout=10,
+            client.command("import", "_inbox/never-answered.pdf"), timeout=10,
         )
     except asyncio.TimeoutError:
         # Unblock the daemon-side wait so fixture teardown is clean.
@@ -417,7 +417,7 @@ async def test_import_pdf_unanswered_fallback_proposal_expires_to_single_file(
     elapsed = loop.time() - started
 
     assert "single-file" in resp.text
-    assert (vault / "raw" / "sources" / "never-answered" / "full.md").exists()
+    assert (vault / "sources" / "never-answered" / "full.md").exists()
     assert elapsed < 5, (
         f"import took {elapsed:.1f}s; wait not bounded by expires_at"
     )
@@ -489,11 +489,11 @@ async def test_import_pdf_llm_toc_main_branch_failure_degrades_to_single_file(
     try:
         client = PalClient(socket_path)
         await client.connect()
-        resp = await client.command("import", "raw/main-down.pdf")
+        resp = await client.command("import", "_inbox/main-down.pdf")
     finally:
         if client is not None:
             await client.close()
         monkeypatch_obj.undo()
 
     assert "single-file" in resp.text
-    assert (vault / "raw" / "sources" / "main-down" / "full.md").exists()
+    assert (vault / "sources" / "main-down" / "full.md").exists()

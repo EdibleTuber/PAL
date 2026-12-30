@@ -13,6 +13,8 @@ from pal.context_overflow import overflow_message
 
 logger = logging.getLogger(__name__)
 
+INBOX_DIR = "_inbox"  # where the user drops files to import; never indexed
+
 
 class Lint(Command):
     name = "lint"
@@ -33,20 +35,19 @@ class Lint(Command):
 
 class Import(Command):
     name = "import"
-    args = "<path>"
-    description = "Import a local document into the vault"
+    args = "<file>"
+    description = "Import a document from _inbox/ as sources"
     requires = ("config", "wiki", "converter", "batch_inference", "approval_registry")
 
     async def run(self, raw_args: str, ctx) -> AsyncIterator:
         import fitz  # pymupdf
         from agent_core.utils.chunker import chunk_markdown
         from agent_core.utils.converter import ConversionError
-        from agent_core.utils.frontmatter import serialize_frontmatter
         from datetime import datetime, timezone
 
-        from pal.archive import archive_raw_files
         from pal.pdf_structure import detect_chapters, extract_chapters, slugify
         from pal.protocol import BatchFallbackProposal
+        from pal.sources import SOURCES_DIR, write_source_file
         from agent_core.protocol import encode_message
 
         writer = ctx.writer
@@ -65,11 +66,13 @@ class Import(Command):
 
         file_path = raw_args.strip()
         if not file_path:
-            yield ErrorMessage(error="Usage: /import <path-in-raw/>")
+            yield ErrorMessage(error="Usage: /import <file in _inbox/>")
             return
 
-        if not file_path.startswith("raw/"):
-            yield ErrorMessage(error=f"Files must be in raw/ directory: {file_path}")
+        if "/" not in file_path:
+            file_path = f"{INBOX_DIR}/{file_path}"
+        if not file_path.startswith(f"{INBOX_DIR}/"):
+            yield ErrorMessage(error=f"Put the file in {INBOX_DIR}/ first: {file_path}")
             return
 
         if ".." in file_path.split("/") or file_path.startswith("/"):
@@ -95,11 +98,11 @@ class Import(Command):
         is_pdf = ext == ".pdf"
         doc_slug = slugify(full_path.stem)
 
-        target_dir = ctx.agent.config.vault_path / "raw" / "sources" / doc_slug
+        target_dir = ctx.agent.config.vault_path / SOURCES_DIR / doc_slug
         if target_dir.exists() and any(target_dir.iterdir()):
             yield ErrorMessage(
                 error=(
-                    f"raw/sources/{doc_slug}/ already exists and is not empty; "
+                    f"sources/{doc_slug}/ already exists and is not empty; "
                     f"remove it to re-import {full_path.name}."
                 ),
             )
@@ -222,7 +225,7 @@ class Import(Command):
                         None,
                         lambda: __import__("pymupdf4llm").to_markdown(str(full_path)),
                     )
-                    article_path_rel = f"raw/sources/{doc_slug}/full.md"
+                    article_path_rel = f"sources/{doc_slug}/full.md"
                     article_full = target_dir / "full.md"
                     meta = {
                         "title": full_path.stem,
@@ -232,9 +235,7 @@ class Import(Command):
                         "detection_method": detection_method,
                         "imported": now,
                     }
-                    article_full.write_text(
-                        serialize_frontmatter(meta, full_markdown.strip() + "\n"),
-                    )
+                    write_source_file(article_full, meta, full_markdown)
                     saved_articles.append(article_path_rel)
                 else:
                     chapters = await loop.run_in_executor(
@@ -256,7 +257,7 @@ class Import(Command):
 
                         section_slug = slugify(ch.title)
                         filename = f"{i:02d}-{section_slug}.md"
-                        article_path_rel = f"raw/sources/{doc_slug}/{filename}"
+                        article_path_rel = f"sources/{doc_slug}/{filename}"
                         article_full = target_dir / filename
                         meta = {
                             "title": ch.title,
@@ -267,14 +268,12 @@ class Import(Command):
                             "detection_method": detection_method,
                             "imported": now,
                         }
-                        article_full.write_text(
-                            serialize_frontmatter(meta, ch.markdown.strip() + "\n"),
-                        )
+                        write_source_file(article_full, meta, ch.markdown)
                         saved_articles.append(article_path_rel)
             finally:
                 doc.close()
         else:
-            # Non-PDF path: existing MarkItDown + chunk_markdown flow, re-homed to raw/sources/.
+            # Non-PDF path: existing MarkItDown + chunk_markdown flow, re-homed to sources/.
             progress = ToolProgressMessage(
                 tool="import",
                 arguments={"status": f"Converting {full_path.name}..."},
@@ -302,7 +301,7 @@ class Import(Command):
             for i, chunk in enumerate(chunks, start=1):
                 section_slug = slugify(chunk.title)
                 filename = f"{i:02d}-{section_slug}.md"
-                article_path_rel = f"raw/sources/{doc_slug}/{filename}"
+                article_path_rel = f"sources/{doc_slug}/{filename}"
                 article_full = target_dir / filename
                 meta = {
                     "title": chunk.title,
@@ -312,9 +311,7 @@ class Import(Command):
                     "detection_method": detection_method,
                     "imported": now,
                 }
-                article_full.write_text(
-                    serialize_frontmatter(meta, chunk.body.strip() + "\n"),
-                )
+                write_source_file(article_full, meta, chunk.body)
                 saved_articles.append(article_path_rel)
 
         # Commit and reindex.
@@ -327,15 +324,12 @@ class Import(Command):
         ]
         await _trigger_reindex_for_paths(ctx.agent, absolute_paths)
 
-        # Archive source.
-        progress = ToolProgressMessage(
-            tool="import",
-            arguments={"status": "Archiving source..."},
-        )
-        writer.write(encode_message(progress))
-        await writer.drain()
-        archive_raw_files(ctx.agent.config.vault_path, raw_path=file_path)
-        ctx.agent.wiki.git_commit(f"archive: {full_path.stem}")
+        done = ctx.agent.config.vault_path / INBOX_DIR / "done" / full_path.name
+        done.parent.mkdir(parents=True, exist_ok=True)
+        if done.exists():
+            done = done.with_stem(f"{done.stem}-{now[:19].replace(':', '')}")
+        full_path.rename(done)
+        ctx.agent.wiki.git_commit(f"imported: {full_path.stem}")
 
         # Build detection report.
         lines = [

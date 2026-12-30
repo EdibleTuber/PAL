@@ -39,11 +39,10 @@ class TestParseCategoryResponse:
     def test_rejects_empty(self):
         assert parse_category_response("") == "Research"
 
-    def test_rejects_raw(self):
-        assert parse_category_response("raw") == "Research"
-
-    def test_rejects_raw_nested(self):
-        assert parse_category_response("raw/web") == "Research"
+    def test_rejects_what_is_not_a_directory_name(self):
+        for bad in ("a/b/c", "x\" y", "..", "a/../b", "a b"):
+            assert parse_category_response(bad) == "Research"
+        assert parse_category_response("articles/AI") == "AI"
 
 
 class TestBuildCategorizationPrompt:
@@ -102,12 +101,22 @@ class TestCategorizer:
         assert result == "Research"
 
     @pytest.mark.asyncio
+    async def test_reuses_a_folder_that_differs_only_in_case(self, tmp_path):
+        (tmp_path / "AI-Models").mkdir()
+
+        async def complete(messages, **kwargs):
+            return CompletionResult(type="text", content="ai-models")
+
+        inference = InferenceClient(base_url="http://unused", model="unused")
+        inference.complete = complete
+        assert await Categorizer(inference).categorize("T", "B", tmp_path) == "AI-Models"
+
+    @pytest.mark.asyncio
     async def test_categorize_lists_vault_directories(self, tmp_path):
         vault = tmp_path / "vault"
         (vault / "Research").mkdir(parents=True)
         (vault / "Projects").mkdir()
         (vault / "_wisdom").mkdir()  # system dir, should be excluded
-        (vault / "raw").mkdir()       # raw dir, should be excluded
 
         prompts_seen = []
 
@@ -125,7 +134,6 @@ class TestCategorizer:
         assert "Research" in prompt
         assert "Projects" in prompt
         assert "_wisdom" not in prompt
-        assert "raw" not in prompt
 
 
 @dataclass

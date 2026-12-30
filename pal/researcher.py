@@ -1,39 +1,23 @@
-"""Researcher -- search, fetch, summarize orchestration for topic research.
+"""Researcher -- search, fetch and save pages as sources.
 
-Searches SearxNG for topics, fetches top results, summarizes each.
+Searches SearxNG for topics, fetches top results, saves the full text of each.
 Handles query refinement on thin results, URL dedup across topics,
 and progress reporting.
 """
 import asyncio
 import logging
-import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from agent_core.utils.fetcher import FetchError
-from agent_core.utils.frontmatter import serialize_frontmatter
-from pal.summarizer import summarize_raw_file
+from pal.articles import articles_citing
+from pal.sources import save_source
 
 logger = logging.getLogger(__name__)
 
 _REFINEMENT_SUFFIXES = ["tutorial", "documentation", "guide"]
-
-
-def _slugify(text: str, max_len: int = 30) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return slug[:max_len]
-
-
-def _url_slug(url: str, max_len: int = 30) -> str:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "unknown").replace(".", "-")
-    path = parsed.path.strip("/").replace("/", "-")
-    combined = f"{host}-{path}" if path else host
-    cleaned = re.sub(r"[^a-z0-9-]+", "", combined.lower())
-    return cleaned[:max_len]
 
 
 def _short_url(url: str, max_len: int = 40) -> str:
@@ -51,8 +35,9 @@ def _short_url(url: str, max_len: int = 40) -> str:
 class SourceResult:
     url: str
     title: str
-    raw_path: Optional[Path] = None
-    summary_path: Optional[Path] = None
+    path: str = ""  # vault-relative, once saved
+    saved: str = ""  # "new" | "updated" | "unchanged"
+    outdated_articles: list[str] = field(default_factory=list)  # cite the old text
     status: str = "ok"
     error: Optional[str] = None
 
@@ -63,35 +48,34 @@ class ResearchResult:
     sources: list[SourceResult] = field(default_factory=list)
     refined_query: Optional[str] = None
     flagged: bool = False
+    search_error: str = ""
 
 
 @dataclass
 class ResearchReport:
     results: list[ResearchResult] = field(default_factory=list)
-    total_fetched: int = 0
-    total_summarized: int = 0
+    total_saved: int = 0
     total_failed: int = 0
     flagged_topics: list[str] = field(default_factory=list)
+    reindex: Optional[dict] = None
 
 
 class Researcher:
-    """Orchestrates search -> fetch -> summarize for research topics."""
+    """Orchestrates search -> fetch -> save for research topics."""
 
     def __init__(
         self,
         websearch,
         fetcher,
-        inference,
         vault_path: Path,
+        retrieval=None,
         on_progress: Optional[Callable[[str], None]] = None,
-        max_body_chars: int = 20_000,
     ) -> None:
         self.websearch = websearch
         self.fetcher = fetcher
-        self.inference = inference
+        self.retrieval = retrieval
         self.vault_path = vault_path
         self.on_progress = on_progress
-        self.max_body_chars = max_body_chars
         self._fetched_urls: set[str] = set()
 
     def _progress(self, msg: str) -> None:
@@ -127,8 +111,8 @@ class Researcher:
 
         return unique[:depth], refined_query
 
-    async def _fetch_and_save(self, url: str, topic_slug: str) -> SourceResult:
-        """Fetch a URL, save raw content to vault, return SourceResult."""
+    async def _fetch_and_save(self, url: str, topic: str) -> SourceResult:
+        """Fetch a URL, save its text as a source, return SourceResult."""
         try:
             fetch_result = await self.fetcher.fetch(url)
         except FetchError as exc:
@@ -159,68 +143,30 @@ class Researcher:
                 error="trafilatura returned empty content",
             )
 
-        url_slug = _url_slug(url)
-        hash8 = fetch_result.content_hash[:8]
-        filename = f"{topic_slug}-{url_slug}-{hash8}.md"
-
-        raw_dir = self.vault_path / "raw" / "web"
-        raw_path = raw_dir / filename
-
-        fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        meta = {
-            "source_url": url,
-            "title": fetch_result.title or url_slug,
-            "fetched_at": fetched_at,
-            "content_hash": fetch_result.content_hash,
-            "byte_size": fetch_result.byte_size,
-            "status": "raw",
-        }
+        title = fetch_result.title or _short_url(url)
         try:
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            raw_path.write_text(serialize_frontmatter(meta, fetch_result.text))
+            saved = save_source(
+                self.vault_path, url=url, title=title, text=fetch_result.text, topic=topic,
+            )
         except Exception as exc:
             # Vault write failure: cost one source, not the whole run.
             self._progress(f"Save failed ({_short_url(url)}): {exc}")
-            return SourceResult(
-                url=url,
-                title=fetch_result.title or url_slug,
-                status="save_failed",
-                error=str(exc),
-            )
+            return SourceResult(url=url, title=title, status="save_failed", error=str(exc))
 
-        self._progress(f"Fetched: {_short_url(url)}")
-        return SourceResult(
-            url=url,
-            title=fetch_result.title,
-            raw_path=raw_path,
-            status="ok",
-        )
-
-    async def _summarize(self, source: SourceResult) -> SourceResult:
-        """Summarize a successfully fetched source."""
-        if source.status != "ok" or source.raw_path is None:
-            return source
-        try:
-            result = await summarize_raw_file(
-                raw_path=source.raw_path,
-                vault_path=self.vault_path,
-                inference=self.inference,
-                max_body_chars=self.max_body_chars,
-            )
-            source.summary_path = result.summary_path
-            self._progress(f"Summarized: {_short_url(source.url)}")
-        except Exception as exc:
-            logger.warning("Summarize failed for %s: %s", source.url, exc)
-            source.status = "summarize_failed"
-            source.error = str(exc)
-        return source
+        self._progress(f"Saved: {_short_url(url)}")
+        return SourceResult(url=url, title=title, path=saved.path, saved=saved.status)
 
     async def _research_one(self, topic: str, depth: int, verbose: bool) -> ResearchResult:
-        """Search + fetch + summarize for one topic."""
+        """Search, fetch and save for one topic."""
         self._progress(f"Researching: {topic}")
-        topic_slug = _slugify(topic)
 
-        search_results, refined_query = await self._search_with_refinement(topic, depth)
+        try:
+            search_results, refined_query = await self._search_with_refinement(topic, depth)
+        except Exception as exc:
+            # Keep what earlier topics saved; the report names this one.
+            error = f"{type(exc).__name__}: {exc}"
+            self._progress(f"Search failed for {topic}: {error}")
+            return ResearchResult(topic=topic, flagged=True, search_error=error)
 
         if not search_results:
             self._progress(f"No results found for: {topic}")
@@ -237,14 +183,12 @@ class Researcher:
         # (it returns a failed SourceResult instead of raising), so a bad
         # source costs one source rather than aborting the run.
         self._progress(f"Fetching {len(urls_to_fetch)} sources for: {topic}")
-        fetch_tasks = [self._fetch_and_save(url, topic_slug) for url in urls_to_fetch]
-        sources = await asyncio.gather(*fetch_tasks)
-        sources = list(sources)
-
-        # Summarize each fetched source
-        self._progress(f"Summarizing sources for: {topic}")
-        summarize_tasks = [self._summarize(s) for s in sources]
-        sources = list(await asyncio.gather(*summarize_tasks))
+        fetch_tasks = [self._fetch_and_save(url, topic) for url in urls_to_fetch]
+        sources = list(await asyncio.gather(*fetch_tasks))
+        for source in sources:
+            if source.saved == "updated":
+                # Their citations point at lines that may have moved.
+                source.outdated_articles = articles_citing(self.vault_path, source.path)
 
         return ResearchResult(
             topic=topic,
@@ -277,14 +221,18 @@ class Researcher:
         for result in report.results:
             for source in result.sources:
                 if source.status == "ok":
-                    report.total_fetched += 1
-                    if source.summary_path is not None:
-                        report.total_summarized += 1
+                    report.total_saved += 1
                 else:
                     report.total_failed += 1
 
+        changed = [
+            str((self.vault_path / s.path).resolve())
+            for r in report.results for s in r.sources if s.saved in ("new", "updated")
+        ]
+        if changed and self.retrieval is not None:
+            report.reindex = await self.retrieval.trigger_reindex(paths=changed)
+
         self._progress(
-            f"Research complete: {report.total_fetched} fetched, "
-            f"{report.total_summarized} summarized, {report.total_failed} failed"
+            f"Research complete: {report.total_saved} saved, {report.total_failed} failed"
         )
         return report
