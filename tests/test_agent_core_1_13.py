@@ -7,10 +7,7 @@ request without its token, so every client PAL builds for the manager must
 carry config.manager_token.
 """
 import ast
-import inspect
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -65,30 +62,6 @@ def test_the_batch_client_gets_the_token(tmp_path, batch_url):
         tmp_path, batch_enabled=True, manager_token="tok-batch", **overrides))
     assert agent.batch_inference is not None
     assert agent.batch_inference.token == "tok-batch"
-
-
-def test_the_backfill_client_gets_the_token(tmp_path, monkeypatch):
-    import pal.backfill_main as backfill_main
-
-    made = []
-
-    class Recorder:
-        def __init__(self, *args, **kwargs):
-            bound = inspect.signature(InferenceClient).bind(*args, **kwargs)
-            made.append(bound.arguments)
-
-    async def fake_backfill(**kwargs):
-        return SimpleNamespace(processed=0, updated=0, skipped_clean=0,
-                               skipped_error=0, changes=[])
-
-    monkeypatch.setattr(backfill_main, "InferenceClient", Recorder)
-    monkeypatch.setattr(backfill_main, "backfill_titles", fake_backfill)
-    monkeypatch.setattr(backfill_main, "WikiManager", lambda path: object())
-    monkeypatch.setenv("PAL_MANAGER_TOKEN", "tok-backfill")
-    monkeypatch.setattr(sys, "argv",
-                        ["pal-backfill-titles", "--vault", str(tmp_path)])
-    backfill_main.main()
-    assert [m.get("token") for m in made] == ["tok-backfill"]
 
 
 def _manager_client_calls():

@@ -1,65 +1,33 @@
 # PAL Article Format
 
-Compiled articles use a two-zone structural convention that separates current understanding from the evidence trail.
-
-## Structure
+An article is written from saved sources, and every claim cites the lines it came from.
 
 ```markdown
 ---
-title: ...
+title: Qwen3-4B Model
+created: '2026-12-30T21:05:59+00:00'
+updated: '2026-12-30T21:06:55+00:00'
 sources:
-  - url: ...
-    hash: ...
-    added: ...
+- path: sources/huggingface-co-qwen-qwen3-4b-53926774.md
+  hash: <hash of the source text this article was written from>
 ---
 
 ## Overview
-Current best understanding, rewritten when new evidence arrives.
+Qwen3-4B has 36 layers [1:51] and a native context of 32,768 tokens [1:53; 2:27].
 
-## Key Concepts
-Core ideas, terminology, mental model.
-
-## Usage / Configuration / Gotchas / Related (optional sections)
-Included when relevant to the topic.
-
-<!-- TIMELINE -->
-
-### 2026-04-12 - source.example.com
-**Source:** https://source.example.com/article
-**Added:** 2026-04-12T14:30:00+00:00
-**Source hash:** abc12345
-
-Thorough summary of what this source contributed.
+Sources: [1] sources/huggingface-co-qwen-qwen3-4b-53926774.md, [2] sources/...
 ```
 
-## Update Semantics
+- `[1:12-14]` means lines 12 to 14 of source 1. Line numbers count from the top of the source file, header included.
+- Each `##` section ends with its own `Sources:` line, so a search result that holds one section still says where its claims come from.
+- The files are in `articles/<topic>/`. The topic folder is chosen when the article is first written.
 
-The **compiled truth** (everything above the `<!-- TIMELINE -->` marker) is regenerated on each compile. When a new summary matches an existing article's topic, PAL rewrites this zone to incorporate the new evidence.
+## Updates
 
-The **timeline** below is append-only. Each entry is self-contained with its own source URL, hash, and summary, so:
+New material on a topic that already has an article rewrites that article from all of its sources, old and new. The previous text is not an input, so hand edits do not carry over; they stay in the vault's git history.
 
-- Raw files can age out of `raw/archived/` without losing provenance.
-- Multiple sources on the same topic accumulate chronologically as distinct entries.
-- Retrieval can surface a single article's history without needing the original raw files.
+If a source is missing, the update stops rather than drop its facts. A cited source cannot be edited, moved or deleted with PAL's tools. When a web page is fetched again and its text has changed, the research report and `/lint` name the articles that cite the old text.
 
-## Frontmatter
+## Articles from notes
 
-| Field | Purpose |
-|-------|---------|
-| `title` | Display title; used by the chat read path (`cat` tool) and the search index |
-| `sources` | List of source entries (url, hash, added timestamp) |
-| `tags` | Optional; derived during categorization or added manually |
-| `created` / `updated` | ISO 8601 timestamps managed by `WikiManager` |
-
-## When to Use What
-
-- `create_file`: for arbitrary scratch notes under `raw/notes/` (no source linkage)
-- `compile_summary` / `compile_batch`: for promoting raw summaries into this article format
-- `consolidate`: for fusing multiple existing wiki articles into a new one (preserves all source linkage across the union of their timelines)
-- `update_scratch`: for short-term channel-scoped working state (not articles)
-
-## Related
-
-See also:
-- [document-import.md](document-import.md) — how imports become articles in this format
-- [../README.md#web-research-pipeline](../README.md#web-research-pipeline) — the pipeline that produces the summaries that compile into articles
+A note filed as an article with `propose_promote_synthesis` has no sources. It starts with a line that says it came from a chat, and it is never used as an update target.

@@ -1,4 +1,4 @@
-"""Sources: the full text of one web page each, kept unchanged under sources/.
+"""Sources: the full text of a web page or document part, unchanged, in sources/.
 
 Articles cite sources by path and line, so a source file is only rewritten when
 the page's text has changed.
@@ -79,7 +79,7 @@ def save_source(
         raise SourceError(f"no text to save for {url}")
     rel = source_path(url)
     full = vault_path / rel
-    digest = hashlib.sha256(body.encode()).hexdigest()
+    digest = _digest(body)
     status = "new"
     if full.exists():
         meta, _ = parse_frontmatter(full.read_text())
@@ -90,14 +90,31 @@ def save_source(
         "title": " ".join(title.split()) or rel,
         "url": canonical_url(url),
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "content_hash": digest,
         "topic": " ".join(topic.split()),
     }
+    write_source_file(full, meta, body)
+    return SavedSource(rel, status)
+
+
+def write_source_file(full: Path, meta: dict, text: str) -> None:
+    """Write a source with its content hash, all at once or not at all."""
+    body = text.strip("\n")
     full.parent.mkdir(parents=True, exist_ok=True)
     tmp = full.with_suffix(".tmp")
-    tmp.write_text(serialize_frontmatter(meta, f"\n{body}\n"))
+    tmp.write_text(serialize_frontmatter(
+        {**meta, "content_hash": _digest(body)}, f"\n{body}\n",
+    ))
     os.replace(tmp, full)
-    return SavedSource(rel, status)
+
+
+def in_sources(vault_path: Path, path: str) -> bool:
+    """True if `path`, however it is spelled, is in sources/."""
+    root = (vault_path / SOURCES_DIR).resolve()
+    return (vault_path / path).resolve().is_relative_to(root)
+
+
+def _digest(body: str) -> str:
+    return hashlib.sha256(body.encode()).hexdigest()
 
 
 def load_source(vault_path: Path, path: str) -> Source:

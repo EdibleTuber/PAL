@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent_core.tools.base import Tool
+from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
 from agent_core.tools._shell_helpers import format_not_found_with_suggestions
+from pal.articles import NOTES_DIR, articles_citing
+from pal.sources import in_sources
 
 if TYPE_CHECKING:
     from agent_core.agent import HandlerContext
@@ -54,6 +58,17 @@ def _resolve_safe(vault: Path, path: str) -> Path | None:
 def _is_system_path(path: str) -> bool:
     """Return True if any component of path is _-prefixed (system dir)."""
     return any(part.startswith("_") for part in Path(path).parts)
+
+
+def _source_error(vault: Path, path: str) -> str | None:
+    """Articles cite sources by line, so no tool may change one."""
+    if not in_sources(vault, path):
+        return None
+    return json.dumps({
+        "status": "error",
+        "path": path,
+        "reason": f"sources are kept exactly as fetched and cannot be edited: {path}",
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +131,8 @@ class EditFile(Tool):
                 "path": path,
                 "reason": f"path escapes outside vault: {path}",
             })
+        if (error := _source_error(vault, path)) is not None:
+            return error
         if not resolved.exists():
             base = f"file does not exist: {path} (use create_file for new files)"
             reason = format_not_found_with_suggestions(ctx.agent.config.vault_path, path, base)
@@ -129,10 +146,12 @@ class EditFile(Tool):
                 "reason": "write operations are not available (no wiki manager).",
             })
 
+        # Every field stays: an article's `sources` is what it is updated from.
         meta, _ = wiki.read_article(path)
-        title = meta.get("title", Path(path).stem)
-        tags = meta.get("tags")
-        wiki.write_article(path, title, content, tags=tags)
+        meta.setdefault("title", Path(path).stem)
+        meta["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        resolved.write_text(serialize_frontmatter(meta, content), encoding="utf-8")
+        wiki.rebuild_index()
         wiki.git_commit(f"Edit {path} via chat")
 
         reindex = await _maybe_reindex(getattr(ctx.agent, "retrieval", None), [str(resolved)])
@@ -144,17 +163,14 @@ class EditFile(Tool):
 # ---------------------------------------------------------------------------
 
 class CreateFile(Tool):
-    """Create a new scratch note under raw/. Refuses to overwrite. Triggers reindex on success."""
+    """Create a new note under notes/. Refuses to overwrite. Triggers reindex on success."""
 
     name = "create_file"
     description = (
-        "Create a new scratch note under raw/notes/. Scoped to raw/ to "
-        "preserve the promotion discipline: wiki articles are produced by "
-        "compile_summary, compile_batch, or consolidate, never by create_file. "
-        "If the user asks you to write a new wiki article in a promoted "
-        "category (e.g. Security/, Reverse-Engineering/, Research/), say you "
-        "cannot do that directly and propose the right tool (research + "
-        "compile, or consolidate if merging existing articles)."
+        "Create a new note under notes/. Articles are written only by "
+        "write_article or consolidate, from sources, never by create_file. If the "
+        "user asks for a new article, use write_article on saved sources, or "
+        "propose research if there are none."
     )
     parameters = {
         "type": "object",
@@ -162,7 +178,7 @@ class CreateFile(Tool):
             "path": {
                 "type": "string",
                 "description": (
-                    "Vault-relative path under raw/ (e.g. 'raw/notes/my-note.md'). "
+                    "Vault-relative path under notes/ (e.g. 'notes/my-note.md'). "
                     "Must not already exist."
                 ),
             },
@@ -227,16 +243,13 @@ class CreateFile(Tool):
                 "reason": "write operations are not available (no wiki manager).",
             })
 
-        if not path.startswith("raw/"):
+        if not resolved.is_relative_to(vault / NOTES_DIR) or resolved.suffix != ".md":
             return json.dumps({
                 "status": "error",
                 "path": path,
                 "reason": (
-                    f"create_file is scoped to raw/ (got: {path}). "
-                    "Wiki articles are produced by compile_summary, compile_batch, "
-                    "or consolidate. If you are trying to write a new article in "
-                    "a promoted category, tell the user that create_file cannot do "
-                    "this and propose the correct workflow."
+                    f"create_file only writes .md files under notes/ (got: {path}). "
+                    "Use write_article for articles."
                 ),
             })
 
@@ -260,7 +273,7 @@ class MoveFile(Tool):
         "re-categorization (for example, moving a mis-categorized "
         "article from Security/ to IoT/). For batch moves or merges, "
         "use propose_reorg instead. Triggers reindex. Rejects paths "
-        "inside raw/ or underscore-prefixed system directories."
+        "inside sources/ or underscore-prefixed system directories."
     )
     parameters = {
         "type": "object",
@@ -396,6 +409,15 @@ class DeleteFile(Tool):
                 "reason": "write operations are not available (no wiki manager).",
             })
 
+        rel = str(resolved.relative_to(vault))
+        citing = articles_citing(vault, rel)
+        if citing:
+            return json.dumps({
+                "status": "error",
+                "path": path,
+                "reason": f"articles cite this source: {', '.join(citing)}",
+            })
+
         try:
             wiki.git_rm(path)
         except Exception as exc:
@@ -498,6 +520,8 @@ class ReplaceInFile(Tool):
                 "path": path,
                 "reason": f"path escapes outside vault: {path}",
             })
+        if (error := _source_error(vault, path)) is not None:
+            return error
         if not resolved.exists():
             base = f"file does not exist: {path}"
             reason = format_not_found_with_suggestions(ctx.agent.config.vault_path, path, base)
@@ -510,8 +534,6 @@ class ReplaceInFile(Tool):
                 "path": path,
                 "reason": "write operations are not available (no wiki manager).",
             })
-
-        from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
 
         original_text = resolved.read_text(encoding="utf-8")
         meta, body = parse_frontmatter(original_text)

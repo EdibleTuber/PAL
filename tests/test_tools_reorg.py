@@ -390,11 +390,11 @@ async def test_reorg_unexpected_merge_error_becomes_failed_row(tmp_path):
     (tmp_path / "B.md").write_text("beta")
     (tmp_path / "C.md").write_text("gamma")
 
-    compiler = MagicMock()
-    compiler.merge_into_existing = AsyncMock(side_effect=RuntimeError("LLM boom"))
+    articles = MagicMock()
+    articles.merge = AsyncMock(side_effect=RuntimeError("LLM boom"))
     wiki = MagicMock()
     reorganizer = Reorganizer(
-        vault_path=tmp_path, wiki=wiki, compiler=compiler, retrieval=None
+        vault_path=tmp_path, wiki=wiki, articles=articles, retrieval=None
     )
 
     registry = ApprovalRegistry()

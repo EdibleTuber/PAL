@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from pal.sources import SOURCES_DIR, in_sources
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,12 +21,12 @@ class Reorganizer:
         self,
         vault_path: Path,
         wiki,              # WikiManager or None (tests may pass None)
-        compiler,          # Compiler or None (only needed for merge ops)
+        articles,          # ArticleStore or None (only needed for merge ops)
         retrieval=None,    # RetrievalClient | None
     ) -> None:
         self.vault_path = vault_path
         self.wiki = wiki
-        self.compiler = compiler
+        self.articles = articles
         self.retrieval = retrieval
 
     # ---- single-op primitive ----
@@ -32,14 +34,13 @@ class Reorganizer:
     def move_single(self, src: str, dst: str) -> None:
         """Rename a single vault file. Raises ValueError on a path outside
         the vault (including .., absolute, and symlink escapes) or inside a
-        system directory (raw/ or _-prefixed, any component),
+        system directory (sources/, or any _-prefixed component),
         FileNotFoundError on missing src, FileExistsError on existing dst.
         """
         root = self.vault_path.resolve()
         resolved: dict[str, Path] = {}
         for side, rel in (("src", src), ("dst", dst)):
-            parts = Path(rel).parts
-            if "raw" in parts or self._is_system_path(rel):
+            if in_sources(self.vault_path, rel) or self._is_system_path(rel):
                 raise ValueError(f"system directory: {side}={rel}")
             full = (self.vault_path / rel).resolve()
             if not full.is_relative_to(root):
@@ -96,7 +97,7 @@ class Reorganizer:
             system = [
                 (side, rel)
                 for side, rel in (("src", src), ("dst", dst))
-                if "raw" in Path(rel).parts or self._is_system_path(rel)
+                if in_sources(self.vault_path, rel) or self._is_system_path(rel)
             ]
             if system:
                 for side, rel in system:
@@ -180,11 +181,11 @@ class Reorganizer:
 
     def count_references(self, paths: list[str]) -> int:
         """Count markdown-link references across the vault to any of the
-        given paths. Excludes raw/archived/."""
+        given paths. Sources are never rewritten, so they are not counted."""
         total = 0
         for md_file in self.vault_path.rglob("*.md"):
             rel = md_file.relative_to(self.vault_path)
-            if len(rel.parts) >= 2 and rel.parts[0] == "raw" and rel.parts[1] == "archived":
+            if rel.parts[0] == SOURCES_DIR:
                 continue
             try:
                 content = md_file.read_text(errors="replace")
@@ -288,7 +289,7 @@ class Reorganizer:
 
     async def execute_operations_async(self, operations: list[dict]) -> list[dict]:
         """Execute a batch of operations sequentially. Returns per-op
-        results. Async because merge ops call the LLM via Compiler."""
+        results. Async because a merge rewrites the article with the model."""
         results: list[dict] = []
         for op in operations:
             op_type = op.get("type")
@@ -355,22 +356,14 @@ class Reorganizer:
                     "status": "failed",
                     "reason": f"dst does not exist: {dst}",
                     "references_rewritten": 0}
-        if self.compiler is None:
+        if self.articles is None:
             return {"op": "merge", "src": src, "dst": dst,
                     "status": "failed",
-                    "reason": "compiler not available",
+                    "reason": "article store not available",
                     "references_rewritten": 0}
 
-        from agent_core.utils.frontmatter import parse_frontmatter
-        src_meta, src_body = parse_frontmatter(src_full.read_text())
-        src_title = src_meta.get("title", src_full.stem)
-
-        merge_result = await self.compiler.merge_into_existing(
-            new_content=src_body,
-            new_title=src_title,
-            existing_article_path=dst,
-        )
-        if merge_result.get("status") != "merged":
+        merge_result = await self.articles.merge(src, dst)
+        if merge_result.get("status") != "updated":
             return {
                 "op": "merge", "src": src, "dst": dst,
                 "status": merge_result.get("status", "failed"),
@@ -386,14 +379,8 @@ class Reorganizer:
                     "reason": f"link rewrite failed after merge: {exc}",
                     "references_rewritten": 0}
 
-        archived_dir = self.vault_path / "raw" / "archived"
-        archived_dir.mkdir(parents=True, exist_ok=True)
-        archive_dest = archived_dir / f"{src_full.stem}.archived.md"
-        if archive_dest.exists():
-            import hashlib
-            h = hashlib.sha1(src.encode("utf-8")).hexdigest()[:8]
-            archive_dest = archived_dir / f"{src_full.stem}.{h}.archived.md"
-        src_full.rename(archive_dest)
+        # The merge committed the vault first, so git history keeps this file.
+        src_full.unlink()
 
         if self.wiki is not None:
             try:
@@ -407,13 +394,14 @@ class Reorganizer:
 
     def _rewrite_references(self, old_path: str, new_path: str) -> int:
         """Rewrite `](old_path)` occurrences to `](new_path)` across the
-        vault (excluding raw/archived/). Returns the number of rewrites."""
+        vault, except in sources/, which must stay as fetched.
+        Returns the number of rewrites."""
         pattern = re.compile(self._LINK_PATTERN_TEMPLATE.format(re.escape(old_path)))
         replacement = f"]({new_path})"
         total = 0
         for md_file in self.vault_path.rglob("*.md"):
             rel = md_file.relative_to(self.vault_path)
-            if len(rel.parts) >= 2 and rel.parts[0] == "raw" and rel.parts[1] == "archived":
+            if rel.parts[0] == SOURCES_DIR:
                 continue
             try:
                 content = md_file.read_text(errors="replace")

@@ -167,3 +167,30 @@ async def test_refusal_tells_the_model_to_stop_outside_the_boundary(
         inside, _, after = result.rpartition("</untrusted-content>")
         assert "Do not propose" in after
         assert "Do not propose" not in inside
+
+
+async def test_a_broken_search_is_not_asked_about_again(agent, user):
+    """Observed live: with search down, the model proposed the same research 12
+    times and then saved a note from its own general knowledge."""
+    user.answer = "approve"
+    agent.websearch.search = agent.researcher.websearch.search = AsyncMock(
+        side_effect=ConnectionError("no route"))
+    n = count()
+
+    def reply(messages, *a, **k):
+        last = messages[-1]["content"]
+        if '"approved"' in last:
+            pid = json.loads(last[last.index("{"):last.rindex("}") + 1])["proposal_id"]
+            return CompletionResult(type="tool_calls", tool_calls=[ToolCall(
+                id=f"r{next(n)}", name="research_topic", arguments={"proposal_id": pid})])
+        return _proposal_call(next(n))
+
+    agent.inference.complete = AsyncMock(side_effect=reply)
+    ctx = _new_ctx(agent, user)
+    messages = await _chat(agent, ctx)
+
+    assert len(user.asked) == 1
+    assert "Web search isn't working" in messages[-1].text
+    results = [m["content"] for m in ctx.conversation.messages if m["role"] == "tool"]
+    assert "no route" in results[1]
+    assert "general knowledge" in results[1].rpartition("</untrusted-content>")[2]

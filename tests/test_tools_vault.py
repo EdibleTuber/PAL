@@ -42,7 +42,7 @@ def _ctx(agent):
 # --- EditFile (must trigger reindex on success) ---
 
 async def test_edit_file_happy_path(tmp_path):
-    """Rewrite body: read_article called, write_article called with preserved title+tags, reindex triggered."""
+    """Rewrite body: read_article called, header kept, reindex triggered."""
     (tmp_path / "x.md").write_text("---\ntitle: X\n---\n\nold body")
     retrieval = MagicMock()
     retrieval.trigger_reindex = AsyncMock(return_value={"job_id": "j1", "status": "queued", "paths": []})
@@ -59,7 +59,8 @@ async def test_edit_file_happy_path(tmp_path):
     assert payload["path"] == "x.md"
     assert payload["reindex"] == {"job_id": "j1", "status": "queued", "paths": []}
     wiki.read_article.assert_called_once_with("x.md")
-    wiki.write_article.assert_called_once_with("x.md", "X", "new body", tags=["t1"])
+    text = (tmp_path / "x.md").read_text()
+    assert "new body" in text and "- t1" in text and "old body" not in text
     wiki.git_commit.assert_called_once()
     retrieval.trigger_reindex.assert_awaited_once()
 
@@ -119,27 +120,27 @@ async def test_create_file_happy_path(tmp_path):
     wiki.write_article = MagicMock()
     wiki.git_commit = MagicMock()
     result = await CreateFile().run(
-        {"path": "raw/notes/test.md", "title": "Test Note", "content": "body text", "tags": ["tag1"]},
+        {"path": "notes/test.md", "title": "Test Note", "content": "body text", "tags": ["tag1"]},
         _ctx(_Agent(tmp_path, retrieval=retrieval, wiki=wiki)),
     )
     payload = json.loads(result)
     assert payload["status"] == "created"
-    assert payload["path"] == "raw/notes/test.md"
+    assert payload["path"] == "notes/test.md"
     wiki.write_article.assert_called_once_with(
-        "raw/notes/test.md", "Test Note", "body text", tags=["tag1"]
+        "notes/test.md", "Test Note", "body text", tags=["tag1"]
     )
     wiki.git_commit.assert_called_once()
     retrieval.trigger_reindex.assert_awaited_once()
 
 
 async def test_create_file_refuses_overwrite(tmp_path):
-    (tmp_path / "raw").mkdir()
-    (tmp_path / "raw" / "exists.md").write_text("original")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "exists.md").write_text("original")
     retrieval = MagicMock()
     retrieval.trigger_reindex = AsyncMock()
     wiki = MagicMock()
     result = await CreateFile().run(
-        {"path": "raw/exists.md", "title": "T", "content": "new"},
+        {"path": "notes/exists.md", "title": "T", "content": "new"},
         _ctx(_Agent(tmp_path, retrieval=retrieval, wiki=wiki)),
     )
     payload = json.loads(result)
@@ -151,7 +152,7 @@ async def test_create_file_refuses_overwrite(tmp_path):
 
 async def test_create_file_missing_title(tmp_path):
     result = await CreateFile().run(
-        {"path": "raw/x.md", "title": "", "content": "body"},
+        {"path": "notes/x.md", "title": "", "content": "body"},
         _ctx(_Agent(tmp_path)),
     )
     payload = json.loads(result)
@@ -163,7 +164,7 @@ async def test_create_file_no_wiki(tmp_path):
     retrieval = MagicMock()
     retrieval.trigger_reindex = AsyncMock()
     result = await CreateFile().run(
-        {"path": "raw/x.md", "title": "T", "content": "body"},
+        {"path": "notes/x.md", "title": "T", "content": "body"},
         _ctx(_Agent(tmp_path, retrieval=retrieval, wiki=None)),
     )
     payload = json.loads(result)
@@ -244,7 +245,7 @@ async def test_move_file_move_single_raises_value_error(tmp_path):
     reorganizer = MagicMock()
     reorganizer.move_single.side_effect = ValueError("invalid path")
     result = await MoveFile().run(
-        {"src": "src.md", "dst": "raw/dst.md"},
+        {"src": "src.md", "dst": "notes/dst.md"},
         _ctx(_Agent(tmp_path, reorganizer=reorganizer)),
     )
     payload = json.loads(result)
@@ -256,7 +257,7 @@ async def test_move_file_move_single_raises_value_error(tmp_path):
 # --- MoveFile containment (X1): real Reorganizer, assert where files end up ---
 
 def _real_reorganizer(vault: Path) -> Reorganizer:
-    return Reorganizer(vault_path=vault, wiki=None, compiler=None, retrieval=None)
+    return Reorganizer(vault_path=vault, wiki=None, articles=None, retrieval=None)
 
 
 def _make_vault(tmp_path: Path, file_rel: str) -> Path:
@@ -376,7 +377,7 @@ async def test_edit_file_no_reindex_when_no_retrieval(tmp_path):
     payload = json.loads(result)
     assert payload["status"] == "updated"
     assert payload["reindex"] is None
-    wiki.write_article.assert_called_once()
+    assert "new body" in (tmp_path / "x.md").read_text()
 
 
 # --- Extra coverage for CreateFile ---
@@ -398,11 +399,11 @@ async def test_create_file_rejects_promoted_category(tmp_path):
     )
     payload = json.loads(result)
     assert payload["status"] == "error"
-    assert "scoped to raw/" in payload["reason"]
+    assert "under notes/" in payload["reason"]
 
 
-async def test_create_file_wiki_write_not_called_outside_raw(tmp_path):
-    """wiki.write_article must NOT be called when path is not under raw/."""
+async def test_create_file_wiki_write_not_called_outside_notes(tmp_path):
+    """wiki.write_article must NOT be called when path is not under notes/."""
     wiki = MagicMock()
     result = await CreateFile().run(
         {"path": "Security/new.md", "title": "T", "content": "body"},
@@ -411,7 +412,7 @@ async def test_create_file_wiki_write_not_called_outside_raw(tmp_path):
     wiki.write_article.assert_not_called()
     payload = json.loads(result)
     assert payload["status"] == "error"
-    assert "scoped to raw/" in payload["reason"]
+    assert "under notes/" in payload["reason"]
 
 
 async def test_create_file_path_traversal(tmp_path):
@@ -852,18 +853,18 @@ async def test_create_file_success_returns_canonical_envelope(tmp_path):
     """create_file returns {status: 'created', path, reindex} on success."""
     from pal.wiki import WikiManager
     from pal.tools.vault import CreateFile
-    raw = tmp_path / "raw" / "notes"
+    raw = tmp_path / "notes"
     raw.mkdir(parents=True)
     wiki = WikiManager(tmp_path)
     retrieval = MagicMock()
-    server_response = {"job_id": "abc", "status": "queued", "paths": [str(tmp_path / "raw" / "notes" / "foo.md")]}
+    server_response = {"job_id": "abc", "status": "queued", "paths": [str(tmp_path / "notes" / "foo.md")]}
     retrieval.trigger_reindex = AsyncMock(return_value=server_response)
     agent = MagicMock(config=MagicMock(vault_path=tmp_path), wiki=wiki, retrieval=retrieval)
     ctx = MagicMock(agent=agent)
-    result = await CreateFile().run({"path": "raw/notes/foo.md", "title": "Foo", "content": "body"}, ctx)
+    result = await CreateFile().run({"path": "notes/foo.md", "title": "Foo", "content": "body"}, ctx)
     payload = json.loads(result)
     assert payload["status"] == "created"
-    assert payload["path"] == "raw/notes/foo.md"
+    assert payload["path"] == "notes/foo.md"
     assert payload["reindex"] == server_response
 
 
@@ -885,12 +886,12 @@ async def test_create_file_reindex_null_when_no_client(tmp_path):
     """create_file returns reindex: null when agent has no retrieval client."""
     from pal.wiki import WikiManager
     from pal.tools.vault import CreateFile
-    raw = tmp_path / "raw" / "notes"
+    raw = tmp_path / "notes"
     raw.mkdir(parents=True)
     wiki = WikiManager(tmp_path)
     agent = MagicMock(config=MagicMock(vault_path=tmp_path), wiki=wiki, retrieval=None)
     ctx = MagicMock(agent=agent)
-    result = await CreateFile().run({"path": "raw/notes/x.md", "title": "X", "content": "body"}, ctx)
+    result = await CreateFile().run({"path": "notes/x.md", "title": "X", "content": "body"}, ctx)
     payload = json.loads(result)
     assert payload["status"] == "created"
     assert payload["reindex"] is None

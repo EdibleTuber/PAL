@@ -2,161 +2,60 @@
 
 ## Ingestion Pipeline
 
-Content enters the vault through three paths: direct creation, web fetch pipeline, and document import. All paths end with the article indexed and git-committed.
+Content enters the vault as notes, researched web pages, or imported documents. Articles are written from saved sources in a separate step. Every path ends with a git commit and a reindex of the changed files.
 
 ```
-Direct Creation (chat-derived synthesis)
-  User chats with PAL about a topic
-    |
-    v
-  PAL suggests: "Want me to promote this thread about <topic> into the wiki?"
-    |
-    v
-  User: yes
-    |
-    v
-  Chat model calls propose_promote_synthesis(title, note_path, rationale)
-    |
-    v
-  [Approve / Decline / Edit prompt]
+Notes
+  User asks for a note --> create_file --> notes/{name}.md
+  To file one as an article: propose_promote_synthesis --> [Approve / Decline]
+    --> ArticleStore.promote_note() --> articles/{topic}/{slug}.md, marked as from a chat
+
+
+Web research
+  propose_research(topic or topics) --> [Approve / Decline / Edit]
     |
     v (on approve)
-  Daemon reads raw note --> inference server (compile prompt)
+  research_topic(proposal_id)
     |
     v
-  Categorizer scans vault dirs --> picks category
+  Researcher: SearxNG search, refined if results are thin; URLs deduplicated per run
     |
     v
-  WikiManager.write_article() --> {category}/{slug}.md (with frontmatter)
+  URLFetcher.fetch() --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
     |
     v
-  WikiManager.rebuild_index() --> _index.md updated
-    |
-    v
-  git commit
+  Report: what was saved, what failed, and any article that cites the old
+  text of a page that has changed. If search is down, the turn stops there.
 
 
-Web Research Pipeline (chat-driven, consent-gated)
+Writing an article
+  write_article(topic, source_paths)
+    |
+    v
+  ArticleStore looks for an article that covers the topic
+    |                      (shared words or sources, then the model confirms)
+    v
+  ArticleWriter reads every source in full, cites lines, checks each citation,
+  and has the claims checked against the cited text in a second model call
+    |
+    +-- no article yet: Categorizer picks articles/{topic}/
+    +-- found: rewritten from its old sources plus the new ones
+    |
+    v
+  _index.md rebuilt --> git commit --> reindex
 
-  User chats: "research <topic>" or "research these topics: a, b, c"
-    |
-    v
-  Chat model calls propose_research(topic=... or topics=[...], rationale=...)
-    |
-    v
-  [Approve / Decline / Edit prompt]
-    |
-    v (on approve)
-  Chat model calls research_topic(proposal_id)
-    |
-    v
-  Researcher._search_with_refinement()
-    |
-    v
-  WebSearchClient --> SearxNG /search (allowlist-filtered)
-    |
-    |  if thin results, retry with "{topic} tutorial",
-    |  "{topic} documentation", "{topic} guide"
-    v
-  Top N unique URLs (default 3, deep mode up to 10)
-    |
-    v
-  URLFetcher.fetch() -- HTTP GET with prompt injection defenses
-    |                    (GUID boundaries, sanitization, size cap)
-    |                    cross-topic dedup: skip URLs already fetched in this batch
-    v
-  raw/web/{topic-slug}-{source-slug}-{hash8}.md -- quarantine zone, untrusted content
-    |
-    v
-  summarize_raw_file --> inference server (summarize prompt)
-    |
-    v
-  raw/summaries/{topic-slug}-{source-slug}-{hash8}.md -- sanitized summary
-    |
-    v
-  Report: topic/source counts, flagged topics with no usable results.
-  Review gate: summaries stay in raw/summaries/ until explicit compile proposal.
+  propose_reorg (merge) rewrites one article from the sources of two.
+  propose_consolidate writes a new article from the sources of several.
 
 
-  User chats: "compile those into the wiki"
+Document import (/import, file in _inbox/)
+  PDF: chapters detected, one file each; other formats: split at headings
     |
     v
-  Chat model calls propose_compile_batch(summary_paths=[...])
-    (or propose_compile(summary_path=...) for a single summary)
-    |
-    v
-  [Approve / Decline / Edit prompt]
-    |
-    v (on approve)
-  compile_batch tool lists summaries (or uses the provided list)
-    |
-    v
-  For each summary, sequentially:
-    Daemon reads summary
-      |
-      v
-    Categorizer --> picks target category
-      |
-      v
-    find_existing_article() -- does a sibling article already cover this topic?
-      |                         (index lookup + model confirmation)
-      |
-      +-- no match: first compile --> inference server (compile prompt)
-      |               |
-      |               v
-      |             new Article with single timeline entry
-      |
-      +-- match found: merge compile --> inference server (merge prompt
-                      |                   with existing compiled truth +
-                      |                   new source material)
-                      v
-                    existing Article rewritten compiled truth + new
-                    timeline entry appended (created date preserved)
-      |
-      v
-    Article serialized with <!-- TIMELINE --> marker separating
-      compiled truth from append-only timeline entries
-      |
-      v
-    WikiManager writes to {category}/{slug}.md
-      |
-      v
-    WikiManager.rebuild_index() --> _index.md updated
-      |
-      v
-    archive_raw_files() -- moves raw + summary to raw/archived/
-      |
-      v
-    git commit
-    |
-    v
-  Final report: new articles, merged-into-existing,
-  insufficient content, errors.
-
-
-Document Import (/import)
-
-  User: /import <file-path>
-    |
-    v
-  DocumentConverter.convert() -- markitdown: PDF/DOCX/PPTX/XLSX --> markdown
-    |
-    v
-  chunk_markdown() -- heading-based split into named chunks
-    |
-    v
-  For each chunk:
-    Categorizer --> picks category
-    WikiManager.write_article() --> {category}/{slug}.md
-    |
-    v
-  WikiManager.rebuild_index() --> _index.md updated
-    |
-    v
-  git commit
+  sources/{document}/NN-{section}.md; the original moves to _inbox/done/
 ```
 
-Separately from PAL, the inference server re-embeds on startup or when its collections are reindexed. It watches the vault directory configured in `collections.json`, hashes each file with SHA-256, and only re-embeds files that changed since the last run. This happens in the manager process, not in PAL.
+The inference server owns the search index. It re-embeds the files PAL names after a change, and checks the whole collection at startup.
 
 ## Retrieval Paths
 
@@ -227,14 +126,10 @@ Agent decides which tool to call
     ratings.md           Append-only rating log
   _config/
     allowlist.md         Domain allowlist for web fetches (research_topic)
-  raw/
-    web/                 Fetched URL content (quarantine)
-    summaries/           Sanitized summaries of raw content
-    archived/            Post-compile archive (auto-deleted after 30 days)
-  Research/              \
-  Projects/               } User articles organized by topic
-  Security/              /  (categories chosen by Categorizer)
-  ...
+  _inbox/                Files waiting for /import; originals end up in done/
+  sources/               Full text of web pages and imported documents, never edited
+  articles/{topic}/      Articles written from sources
+  notes/                 The user's notes
 ```
 
 Underscore-prefixed directories are system-managed. They are hidden from the agent's `list_directory` and `search_content` tools but are read by the daemon for system prompt injection (profile, wisdom) and internal operations (learning, allowlist).

@@ -10,12 +10,12 @@ PAL runs as a daemon that connects to a local LLM inference server. You interact
 you> Hey, what's in the vault?
   [listing vault...]
 
-Research/, Projects/, raw/, templates/
+articles/, notes/, sources/
 ...
 
 you> That quantum computing article is a wall of text. Can you restructure it with headings?
-  [reading Research/quantum.md...]
-  [editing Research/quantum.md...]
+  [reading articles/Physics/quantum.md...]
+  [editing articles/Physics/quantum.md...]
 
 Done. I've reorganized the article with sections for...
 ```
@@ -89,7 +89,7 @@ You should see a prompt. Try:
 
 ```
 you> make a note about mitmproxy cert pinning
-  [creating raw/notes/mitmproxy-cert-pinning.md...]
+  [creating notes/mitmproxy-cert-pinning.md...]
 
 Saved. The note covers common pinning strategies and how mitmproxy's
 certificate injection sidesteps them.
@@ -97,7 +97,7 @@ certificate injection sidesteps them.
 you> what's in my vault?
   [listing vault...]
 
-raw/notes/mitmproxy-cert-pinning.md
+notes/mitmproxy-cert-pinning.md
 ```
 
 That's it. From here, explore `/help` for commands, or just chat with PAL. Ask it to research a topic, edit a note, or consolidate articles -- it'll use tools as needed and ask for approval before web fetches or wiki writes.
@@ -241,25 +241,22 @@ Type naturally. PAL streams responses with live markdown rendering and uses tool
 Web fetches and most vault writes go through a consent-gated proposal flow. When PAL wants to research a topic or merge articles, it sends an approval prompt; you review and click approve, decline, or edit.
 
 ```
-you> research the topics in raw/notes/queue.md
-  [reading raw/notes/queue.md ...]
+you> research the topics in notes/queue.md
+  [reading notes/queue.md ...]
   [proposes research with 5 topics]
 
 [Approve] [Decline] [Edit]
 
 you> approve
-  [Fetched: example.com/page-1 ...]
-  [Summarized: example.com/page-1 ...]
+  [Saved: example.com/page-1 ...]
   ...
-  [5 summaries staged in raw/summaries/]
+  [5 pages saved in sources/]
 
-you> compile those into the wiki
-  [proposes compile-batch with 5 summaries]
-
-[Approve] [Decline] [Edit]
+you> write an article on each topic
+  [write_article ...]
 ```
 
-Single-source operations (a single research, a single compile) follow the same propose/approve pattern. The full set of tools PAL has during a chat turn is in [Chat Tools](#chat-tools) below.
+The full set of tools PAL has during a chat turn is in [Chat Tools](#chat-tools) below.
 
 ### Slash Commands
 
@@ -273,7 +270,7 @@ Single-source operations (a single research, a single compile) follow the same p
 | `/profile [set]` | View or update your profile |
 | `/wisdom` | List, add, or remove wisdom entries |
 | `/lint` | Run a vault health check |
-| `/model [name\|list\|default]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, research summaries, article compilation, background tasks). |
+| `/model [name\|list\|default]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, article writing, background tasks). |
 | `/think [on\|off\|auto\|show\|hide]` | Control reasoning output for the current session |
 | `/context` | Show context budget: last-turn tokens + component byte sizes |
 | `/status` | Show active model, config default, server, and vault info |
@@ -298,17 +295,15 @@ These are used automatically by the LLM during conversation. You don't invoke th
 | Tool | Description |
 |------|-------------|
 | `edit_file` | Rewrite a file's body (preserves frontmatter) |
-| `create_file` | Create a scratch note under `raw/notes/` |
+| `create_file` | Create a note under `notes/` |
 | `move_file` | Move a single article between directories |
 
-**Wiki promotion (consent-gated via proposal/approval flow):**
+**Articles (all but `write_article` ask for approval):**
 
 | Tool | Description |
 |------|-------------|
-| `compile_summary` | Promote one raw summary into a wiki article |
-| `propose_compile_batch` | Propose promoting multiple summaries; blocks on user approval |
-| `compile_batch` | Execute an approved compile batch |
-| `propose_consolidate` | Propose fusing 2+ wiki articles into a new one |
+| `write_article` | Write an article from saved sources, or update the one that covers the topic (no approval step) |
+| `propose_consolidate` | Propose a new article from the sources of 2+ others |
 | `consolidate` | Execute an approved consolidate |
 | `propose_reorg` | Propose move/merge operations across the vault |
 | `reorg` | Execute an approved reorg batch |
@@ -342,13 +337,13 @@ These are used automatically by the LLM during conversation. You don't invoke th
 
 Write tools are restricted to non-system directories and every write is git-committed.
 
-Write tools (`compile_summary`, `compile_batch`, `consolidate`, `reorg`, `create_file`, `edit_file`, `move_file`) automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
+Write tools (`write_article`, `consolidate`, `reorg`, `create_file`, `edit_file`, `move_file`) automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
 
 #### Research pipeline
 
 The signature consent-gated flow: PAL proposes a research run, and only after you
-approve does it touch the network. Fetched pages are quarantined and sanitized
-before they ever reach the model, then distilled into a wiki article.
+approve does it touch the network. The full text of each page is saved, and
+reaches the model only as marked, untrusted data.
 
 ```mermaid
 flowchart LR
@@ -357,9 +352,8 @@ flowchart LR
     AP -->|"yes"| RT["research_topic"]
     RT --> SW["search_web (SearxNG)"]
     SW --> FE["fetch URLs<br/>(allowlist + injection sanitization)"]
-    FE --> Q[("raw/web/ — quarantine")]
-    Q --> SU["summarize → raw/summaries/"]
-    SU --> CO["compile_summary → Research/ article"]
+    FE --> Q[("sources/ — full text")]
+    Q --> CO["write_article → articles/topic/"]
     CO --> GC["git commit + reindex"]
 ```
 
@@ -373,11 +367,10 @@ flowchart LR
   _learning/           # Extracted learnings from conversations
   _config/             # Configuration (web search allowlist)
   _channels/           # Per-channel state (<agent>/<channel_id>/: history.jsonl, scratch.md)
-  Research/            # Wiki articles organized by topic
-  raw/
-    web/               # Fetched URL content (quarantine)
-    summaries/         # Sanitized summaries
-  ...                  # More topic directories as needed
+  _inbox/              # Files waiting for /import; done/ holds the originals
+  sources/             # Full text of fetched pages and imported documents, never edited
+  articles/<topic>/    # Articles written from sources, with citations
+  notes/               # Your notes
 ```
 
 - **Underscore-prefixed directories** are system-managed. They are hidden from chat tools and managed through slash commands.
@@ -438,13 +431,13 @@ The manager routes `/v1/chat/completions` to whichever slot has the requested mo
 
 ## Article Format
 
-Compiled articles use a two-zone structure: a regenerated "compiled truth" zone (Overview, Key Concepts, etc.) above a `<!-- TIMELINE -->` marker, and an append-only timeline of dated source entries below it. Each timeline entry is self-contained with its own source URL, hash, and summary, so raw files can age out without losing provenance.
+Every claim in an article cites lines of a saved source: `[1:12-14]` is lines 12 to 14 of source 1, and a `Sources:` line under each section names the files. The frontmatter lists each source with the hash of the text the article was written from, so `/lint` can report articles whose sources have changed. An update rewrites the article from all of its sources.
 
 Full format specification, frontmatter fields, and update semantics in [docs/article-format.md](docs/article-format.md).
 
 ## Document Import
 
-Drop a file (PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV) into `raw/` in your vault and run `/import raw/filename.pdf`. PAL converts, summarizes, compiles, and auto-categorizes each section into the best-fitting vault directory. For PDFs, a three-tier chapter detector (embedded TOC → typography → LLM-based) finds boundaries.
+Drop a file (PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV) into `_inbox/` in your vault and run `/import filename.pdf`. PAL converts it and saves each section under `sources/<document>/`, ready to search or to write articles from. For PDFs, a three-tier chapter detector (embedded TOC → typography → LLM-based) finds boundaries.
 
 Details and limitations in [docs/document-import.md](docs/document-import.md).
 

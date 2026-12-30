@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
+from pal.articles import list_articles as list_sourced_articles
+from pal.sources import SOURCES_DIR, SourceError, load_source
 
 logger = logging.getLogger(__name__)
 
@@ -95,16 +97,19 @@ class WikiManager:
             raise FileNotFoundError(f"Article not found: {path}")
         return parse_frontmatter(full_path.read_text())
 
+    @staticmethod
+    def _hidden(rel: Path) -> bool:
+        return rel.parts[0] == SOURCES_DIR or any(p.startswith("_") for p in rel.parts)
+
     def list_articles(self) -> list[dict]:
-        """List all non-system articles in the vault.
+        """List all articles and notes in the vault, not sources or system files.
 
         Returns a list of dicts with 'path' and 'title' keys.
         """
         articles = []
         for md_file in sorted(self.vault_path.rglob("*.md")):
             rel = md_file.relative_to(self.vault_path)
-            # Skip system files/dirs
-            if any(part.startswith("_") for part in rel.parts):
+            if self._hidden(rel):
                 continue
             meta, _ = parse_frontmatter(md_file.read_text())
             articles.append({
@@ -220,6 +225,7 @@ class WikiManager:
         Checks:
         - Missing title in frontmatter
         - Broken wiki-style links ([[target]])
+        - Articles whose sources are gone or have changed since
         """
         issues = []
         all_paths = set()
@@ -231,7 +237,7 @@ class WikiManager:
 
         for md_file in self.vault_path.rglob("*.md"):
             rel = md_file.relative_to(self.vault_path)
-            if any(part.startswith("_") for part in rel.parts):
+            if self._hidden(rel):
                 continue
 
             path_str = str(rel)
@@ -251,37 +257,14 @@ class WikiManager:
                         "issue": f"Broken link: [[{target}]] — target not found",
                     })
 
+        for article in list_sourced_articles(self.vault_path):
+            for path, cited_hash in article.sources.items():
+                try:
+                    if load_source(self.vault_path, path).content_hash == cited_hash:
+                        continue
+                    issue = f"Source changed since the article was written: {path}"
+                except SourceError as exc:
+                    issue = f"Unusable source: {exc}"
+                issues.append({"path": article.path, "issue": issue})
+
         return issues
-
-
-def find_articles_missing_source(vault_path: Path) -> list[Path]:
-    """Return paths of articles where every sources entry has empty url and no source_file.
-
-    Skips underscore-prefixed system directories (_wisdom, _learning, etc.) and raw/.
-    Articles with no sources array are not returned (predate the convention).
-    """
-    results = []
-    for path in vault_path.rglob("*.md"):
-        rel = path.relative_to(vault_path)
-        first = rel.parts[0] if rel.parts else ""
-        if first.startswith("_") or first == "raw":
-            continue
-
-        try:
-            meta, _ = parse_frontmatter(path.read_text())
-        except OSError:
-            continue
-
-        sources = meta.get("sources")
-        if not sources:
-            continue
-
-        all_empty = all(
-            not entry.get("url", "").strip()
-            and not entry.get("source_file", "").strip()
-            for entry in sources
-        )
-        if all_empty:
-            results.append(path)
-
-    return results
