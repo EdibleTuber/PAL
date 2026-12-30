@@ -17,6 +17,7 @@ import logging
 from typing import AsyncIterator
 
 from agent_core.agent import Agent, HandlerContext
+from agent_core.boundary import generate_guid, wrap_untrusted
 from agent_core.compaction import ContextOverflowError
 from agent_core.protocol import (
     ChatMessage,
@@ -58,7 +59,7 @@ from pal.tools import (
 )
 from agent_core.scratchpad import ScratchpadTooLarge
 from pal.prompts.system import PAL_BASE_PROMPT
-from pal.tools.research import research_stopped
+from pal.tools.research import refusal_note, research_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -562,6 +563,10 @@ class PALAgent(Agent):
 
             stop_msg = "I've reached the limit of tool calls for this turn. Here's what I found so far."
 
+            # Vault files and web pages reach the model through tool results.
+            # Nothing in them can close the boundary without guessing this id.
+            boundary_guid = generate_guid()
+
             # Tool-use loop
             for _round in range(max_tool_rounds):
                 raw_calls = [
@@ -583,7 +588,13 @@ class PALAgent(Agent):
                     await writer.drain()
 
                     result = await self.tool_executor.run(tc.name, tc.arguments, ctx)
-                    conv.add_tool_result(tc.id, result)
+                    # PAL's own instruction goes after the closing tag: the
+                    # system prompt says not to follow anything inside it.
+                    conv.add_tool_result(
+                        tc.id,
+                        wrap_untrusted(result, boundary_guid)
+                        + refusal_note(tc.name, ctx),
+                    )
 
                 if research_stopped(ctx):
                     stop_msg = (
