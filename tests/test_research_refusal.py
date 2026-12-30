@@ -153,10 +153,17 @@ async def test_accepted_proposal_does_not_block_a_later_one(agent, user, answer)
 
 
 @pytest.mark.parametrize("answer,status", [("decline", "declined"), ("ignore", "expired")])
-async def test_refusal_result_tells_the_model_to_stop(agent, user, answer, status):
+async def test_refusal_tells_the_model_to_stop_outside_the_boundary(
+    agent, user, answer, status,
+):
     user.answer = answer
-    result = json.loads(await ProposeResearch().run(
-        {"topic": "t", "rationale": "r"}, _new_ctx(agent, user),
-    ))
-    assert result["status"] == status
-    assert "Do not propose" in result["instruction"]
+    _always_propose(agent)
+    ctx = _new_ctx(agent, user)
+    await _chat(agent, ctx)
+
+    results = [m["content"] for m in ctx.conversation.messages if m["role"] == "tool"]
+    assert f'"status": "{status}"' in results[0]
+    for result in results:
+        inside, _, after = result.rpartition("</untrusted-content>")
+        assert "Do not propose" in after
+        assert "Do not propose" not in inside

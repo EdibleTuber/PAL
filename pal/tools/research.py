@@ -27,6 +27,13 @@ def research_stopped(ctx) -> bool:
     return getattr(ctx, "research_stopped", False) is True
 
 
+def refusal_note(tool_name: str, ctx) -> str:
+    """The refusal instruction, for PAL to put outside the untrusted boundary."""
+    if tool_name == "propose_research" and getattr(ctx, "research_refused", False) is True:
+        return f"\n\n{_REFUSED_INSTRUCTION}"
+    return ""
+
+
 def _format_research_report(report, vault_path) -> str:
     """Format a ResearchReport for the LLM. Preserves the exact shape from
     pal._legacy_tools.ToolExecutor._format_research_report."""
@@ -119,10 +126,7 @@ class ProposeResearch(Tool):
 
         if getattr(ctx, "research_refused", False) is True:
             ctx.research_stopped = True
-            return (
-                "Error: the user did not approve research in this turn. "
-                + _REFUSED_INSTRUCTION
-            )
+            return "Error: the user did not approve research in this turn."
 
         ar = ctx.agent.approval_registry
 
@@ -177,7 +181,6 @@ class ProposeResearch(Tool):
                 result["topics"] = list(final.topics)
         if result["status"] != "approved":
             ctx.research_refused = True
-            result["instruction"] = _REFUSED_INSTRUCTION
         return json.dumps(result)
 
 
