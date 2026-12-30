@@ -113,23 +113,29 @@ async def test_one_arxiv_paper_is_one_candidate_in_a_readable_form(tmp_path):
         _hit("https://site.example/p"),
     ]
     r, fetcher, _ = _researcher(tmp_path, hits, "not a list")
-    await r.research_topic("topic", depth=3)
+    await r.research_topic("topic", depth=4)
     assert _fetched(fetcher) == [
         "https://arxiv.org/html/2606.20502",
         "https://arxiv.org/html/2606.15123",
+        "https://files.example/paper.PDF",
     ]
 
 
 @pytest.mark.asyncio
-async def test_an_old_arxiv_paper_without_full_text_uses_its_abstract(tmp_path):
+@pytest.mark.parametrize("missing,got", [
+    (("/html/",), "The whole paper."), (("/html/", "/pdf/"), "Abstract."),
+])
+async def test_an_old_arxiv_paper_uses_its_pdf_then_its_abstract(tmp_path, missing, got):
     r, fetcher, _ = _researcher(tmp_path, [_hit("https://arxiv.org/pdf/1706.03762")], "[1]")
 
     async def fetch(url):
-        if "/html/" in url:
+        if any(m in url for m in missing):
             raise FetchError("HTTP 404")
-        return FetchResult(url=url, title="T", text="Abstract.", content_hash="ab" * 32, byte_size=9)
+        text = "The whole paper." if "/pdf/" in url else "Abstract."
+        return FetchResult(url=url, title="T", text=text, content_hash="ab" * 32, byte_size=9)
 
     fetcher.fetch.side_effect = fetch
     report = await r.research_topic("topic", depth=1)
     [source] = report.results[0].sources
-    assert source.status == "ok" and "arxiv.org/abs/1706.03762" in (tmp_path / source.path).read_text()
+    saved = (tmp_path / source.path).read_text()
+    assert source.status == "ok" and "arxiv.org/abs/1706.03762" in saved and got in saved

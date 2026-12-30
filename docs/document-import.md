@@ -31,6 +31,10 @@ Tier 3 is the rare case — most well-structured PDFs never need it.
 
 Each chapter becomes one file in `sources/<document>/`. Articles can cite it like any other source (see [article-format.md](article-format.md)).
 
+## PDFs found by research
+
+Research reads PDFs it finds on the web without `/import`. Each is saved as one file in `sources/`, like a web page. The PDF is converted in a separate process with time and memory limits, because it is untrusted. PDFs over the size and page limits in `pal/page_fetcher.py` are skipped with a reason: download those and `/import` them, which splits them into chapters.
+
 ## Limitations
 
 - **No OCR pass**: scanned PDFs without embedded text produce empty sources. Run OCR externally first.

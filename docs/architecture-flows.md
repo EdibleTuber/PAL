@@ -27,7 +27,7 @@ Web research
   SearxNG search per open question --> the model picks the results that fit
     |
     v
-  URLFetcher.fetch() --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
+  PageFetcher.fetch() (web pages and PDFs) --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
     |
     v
   Index, then check the open questions again. One more round with new queries
