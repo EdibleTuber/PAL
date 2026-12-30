@@ -1,0 +1,122 @@
+"""Sources: the full text of one web page each, kept unchanged under sources/.
+
+Articles cite sources by path and line, so a source file is only rewritten when
+the page's text has changed.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
+
+SOURCES_DIR = "sources"
+
+_TRACKING = re.compile(r"^(utm_.*|gclid|fbclid|msclkid|mc_[ce]id|igshid)$", re.I)
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+class SourceError(ValueError):
+    """A source path that is unusable: outside sources/, missing, or empty."""
+
+
+@dataclass(frozen=True)
+class Source:
+    path: str               # vault-relative
+    title: str
+    url: str
+    content_hash: str
+    lines: tuple[str, ...]  # body lines
+    first_line: int         # file line number of lines[0], 1-based
+
+    @property
+    def last_line(self) -> int:
+        return self.first_line + len(self.lines) - 1
+
+
+@dataclass(frozen=True)
+class SavedSource:
+    path: str
+    status: str  # "new" | "updated" | "unchanged"
+
+
+def canonical_url(url: str) -> str:
+    """One spelling per page, so the same page is not saved twice."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if parts.port and parts.port != _DEFAULT_PORTS.get(parts.scheme.lower()):
+        host = f"{host}:{parts.port}"
+    query = urlencode([
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not _TRACKING.match(k)
+    ])
+    return urlunsplit((parts.scheme.lower(), host, parts.path.rstrip("/"), query, ""))
+
+
+def source_path(url: str) -> str:
+    """The vault path for a page: readable, and unique by its canonical URL."""
+    url = canonical_url(url)
+    parts = urlsplit(url)
+    # http/https and www. variants are the same page.
+    identity = re.sub(r"^https?://(www\.)?", "", url)
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:8]
+    host = (parts.hostname or "page").removeprefix("www.")
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{host}{parts.path}".lower()).strip("-")
+    return f"{SOURCES_DIR}/{slug[:60].strip('-')}-{digest}.md"
+
+
+def save_source(
+    vault_path: Path, *, url: str, title: str, text: str, topic: str = "",
+) -> SavedSource:
+    """Save a page's text. Raises SourceError if there is none."""
+    body = text.strip("\n")
+    if not body.strip():
+        raise SourceError(f"no text to save for {url}")
+    rel = source_path(url)
+    full = vault_path / rel
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    status = "new"
+    if full.exists():
+        meta, _ = parse_frontmatter(full.read_text())
+        if meta.get("content_hash") == digest:
+            return SavedSource(rel, "unchanged")
+        status = "updated"
+    meta = {
+        "title": " ".join(title.split()) or rel,
+        "url": canonical_url(url),
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "content_hash": digest,
+        "topic": " ".join(topic.split()),
+    }
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_suffix(".tmp")
+    tmp.write_text(serialize_frontmatter(meta, f"\n{body}\n"))
+    os.replace(tmp, full)
+    return SavedSource(rel, status)
+
+
+def load_source(vault_path: Path, path: str) -> Source:
+    """Read a source, keeping the line numbers of the file itself."""
+    root = (vault_path / SOURCES_DIR).resolve()
+    full = (vault_path / path).resolve()
+    if full.suffix != ".md" or not full.is_relative_to(root):
+        raise SourceError(f"not a source: {path}")
+    if not full.is_file():
+        raise SourceError(f"source not found: {path}")
+    text = full.read_text(errors="replace")
+    meta, body = parse_frontmatter(text)
+    if not body.strip():
+        raise SourceError(f"source is empty: {path}")
+    return Source(
+        path=str(full.relative_to(vault_path.resolve())),
+        title=str(meta.get("title") or full.stem),
+        url=str(meta.get("url") or meta.get("source_url") or ""),
+        content_hash=str(meta.get("content_hash") or ""),
+        lines=tuple(body.split("\n")),
+        first_line=text[: len(text) - len(body)].count("\n") + 1,
+    )
