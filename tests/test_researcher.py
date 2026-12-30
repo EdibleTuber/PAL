@@ -11,6 +11,14 @@ from agent_core.websearch import SearchResult
 from agent_core.utils.fetcher import FetchResult, FetchError
 
 
+def _no_model():
+    """Research still works without the model: it searches for the topic itself
+    and takes the pages in search order."""
+    model = AsyncMock()
+    model.complete.side_effect = RuntimeError("model down")
+    return model
+
+
 @pytest.fixture
 def mock_websearch():
     ws = AsyncMock()
@@ -44,22 +52,9 @@ def vault(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_research_single_topic(mock_websearch, mock_fetcher, vault):
-    """Basic single topic research gets 3 sources by default."""
-    r = Researcher(mock_websearch, mock_fetcher, vault)
-    report = await r.research_topic("asyncio")
-
-    assert len(report.results) == 1
-    result = report.results[0]
-    assert result.topic == "asyncio"
-    assert len(result.sources) == 3
-    assert report.total_saved == 3
-
-
-@pytest.mark.asyncio
 async def test_research_respects_depth(mock_websearch, mock_fetcher, vault):
     """depth=2 only fetches 2 sources."""
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     report = await r.research_topic("asyncio", depth=2)
 
     result = report.results[0]
@@ -68,54 +63,10 @@ async def test_research_respects_depth(mock_websearch, mock_fetcher, vault):
 
 
 @pytest.mark.asyncio
-async def test_research_deduplicates_urls(mock_websearch, mock_fetcher, vault):
-    """Same URL from refinement not fetched twice."""
-    # Initial search returns 1 result, refinement returns overlapping URL + 1 new
-    mock_websearch.search.side_effect = [
-        [SearchResult(url="https://a.com/page", title="A", snippet="A")],
-        [
-            SearchResult(url="https://a.com/page", title="A", snippet="A"),
-            SearchResult(url="https://b.com/page", title="B", snippet="B"),
-        ],
-        [SearchResult(url="https://c.com/page", title="C", snippet="C")],
-        [SearchResult(url="https://a.com/page", title="A dup", snippet="A dup")],
-    ]
-    r = Researcher(mock_websearch, mock_fetcher, vault)
-    report = await r.research_topic("test", depth=3)
-
-    # a.com should only be fetched once even though it appeared twice
-    fetched_urls = [c.args[0] for c in mock_fetcher.fetch.call_args_list]
-    assert fetched_urls.count("https://a.com/page") == 1
-    # Should have fetched a.com, b.com, c.com = 3 unique total, but only need depth=3
-    assert mock_fetcher.fetch.call_count <= 3
-
-
-@pytest.mark.asyncio
-async def test_research_refines_query_on_thin_results(mock_websearch, mock_fetcher, vault):
-    """Calls search multiple times if initial results < depth."""
-    mock_websearch.search.side_effect = [
-        # Initial search: only 1 result
-        [SearchResult(url="https://a.com/page", title="A", snippet="A")],
-        # "test tutorial": 1 result
-        [SearchResult(url="https://b.com/page", title="B", snippet="B")],
-        # "test documentation": 1 result
-        [SearchResult(url="https://c.com/page", title="C", snippet="C")],
-        # "test guide": 1 result
-        [SearchResult(url="https://d.com/page", title="D", snippet="D")],
-    ]
-    r = Researcher(mock_websearch, mock_fetcher, vault)
-    report = await r.research_topic("test", depth=3)
-
-    sources = report.results[0].sources
-    assert mock_websearch.search.call_count > 1
-    assert len(sources) == 3
-
-
-@pytest.mark.asyncio
 async def test_research_flags_topic_with_no_results(mock_websearch, mock_fetcher, vault):
     """Empty results flag the topic."""
     mock_websearch.search.return_value = []
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     report = await r.research_topic("obscure nonexistent topic")
 
     result = report.results[0]
@@ -127,7 +78,7 @@ async def test_research_flags_topic_with_no_results(mock_websearch, mock_fetcher
 async def test_research_handles_fetch_failure(mock_websearch, mock_fetcher, vault):
     """FetchError doesn't crash, reports failures."""
     mock_fetcher.fetch.side_effect = FetchError("connection refused")
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     report = await r.research_topic("asyncio", depth=2)
 
     result = report.results[0]
@@ -140,7 +91,7 @@ async def test_research_handles_fetch_failure(mock_websearch, mock_fetcher, vaul
 @pytest.mark.asyncio
 async def test_research_batch_from_list(mock_websearch, mock_fetcher, vault):
     """Multiple topics, results for each."""
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     report = await r.research_topics(["asyncio", "dataclasses"], depth=2)
 
     assert len(report.results) == 2
@@ -156,7 +107,7 @@ async def test_research_progress_callback(mock_websearch, mock_fetcher, vault):
     def on_progress(msg):
         progress_messages.append(msg)
 
-    r = Researcher(mock_websearch, mock_fetcher, vault, on_progress=on_progress)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault, on_progress=on_progress)
     await r.research_topic("asyncio", depth=1)
 
     assert len(progress_messages) > 0
@@ -165,7 +116,7 @@ async def test_research_progress_callback(mock_websearch, mock_fetcher, vault):
 @pytest.mark.asyncio
 async def test_research_saves_sources(mock_websearch, mock_fetcher, vault):
     """Files actually created in sources/."""
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     await r.research_topic("asyncio", depth=1)
 
     raw_dir = vault / "sources"
@@ -181,7 +132,7 @@ async def test_research_cross_topic_dedup(mock_websearch, mock_fetcher, vault):
         SearchResult(url="https://shared.com/page", title="Shared", snippet="Shared"),
         SearchResult(url="https://unique.com/page", title="Unique", snippet="Unique"),
     ]
-    r = Researcher(mock_websearch, mock_fetcher, vault)
+    r = Researcher(mock_websearch, mock_fetcher, _no_model(), vault)
     report = await r.research_topics(["topic1", "topic2"], depth=2)
 
     fetched_urls = [c.args[0] for c in mock_fetcher.fetch.call_args_list]
@@ -210,6 +161,7 @@ async def test_researcher_emits_per_url_fetch_success(tmp_path):
     researcher = Researcher(
         websearch=MagicMock(),
         fetcher=fetcher,
+        inference=_no_model(),
         vault_path=tmp_path,
         on_progress=on_progress,
     )
@@ -233,6 +185,7 @@ async def test_researcher_emits_per_url_fetch_failure(tmp_path):
     researcher = Researcher(
         websearch=MagicMock(),
         fetcher=fetcher,
+        inference=_no_model(),
         vault_path=tmp_path,
         on_progress=on_progress,
     )
@@ -271,6 +224,7 @@ async def test_fetch_and_save_write_failure_returns_save_failed(tmp_path):
     researcher = Researcher(
         websearch=AsyncMock(),
         fetcher=_ok_fetcher(),
+        inference=_no_model(),
         vault_path=vault,
     )
     src = await researcher._fetch_and_save("https://a.example/1", "topic")
@@ -299,6 +253,7 @@ async def test_research_topics_survives_save_failure_and_continues(tmp_path):
     researcher = Researcher(
         websearch=ws,
         fetcher=_ok_fetcher(),
+        inference=_no_model(),
         vault_path=vault,
     )
     report = await researcher.research_topics(["alpha", "beta"], depth=3)
@@ -314,7 +269,9 @@ async def test_research_indexes_new_pages_and_names_outdated_articles(tmp_path):
     ws.search.return_value = [SearchResult(url="https://a.example/1", title="A1", snippet="s")]
     retrieval = AsyncMock()
     retrieval.trigger_reindex.return_value = {"job_id": "j"}
-    r = Researcher(ws, fetcher, tmp_path, retrieval)
+    retrieval.get_reindex_job.return_value = {"status": "done"}
+    retrieval.search.return_value = []
+    r = Researcher(ws, fetcher, _no_model(), tmp_path, retrieval)
 
     first = (await r.research_topic("alpha")).results[0].sources[0]
     full = tmp_path / first.path
@@ -344,6 +301,25 @@ async def test_one_failed_search_keeps_the_other_topics(tmp_path):
 
     ws.search.side_effect = search
     retrieval = AsyncMock()
-    report = await Researcher(ws, _ok_fetcher(), tmp_path, retrieval).research_topics(["alpha", "beta"], depth=1)
+    retrieval.trigger_reindex.return_value = {"job_id": "j"}
+    retrieval.get_reindex_job.return_value = {"status": "done"}
+    retrieval.search.return_value = []
+    report = await Researcher(ws, _ok_fetcher(), _no_model(), tmp_path, retrieval).research_topics(["alpha", "beta"], depth=1)
     assert report.total_saved == 1 and "no route" in report.results[1].search_error
     retrieval.trigger_reindex.assert_awaited_once()
+
+
+@pytest.mark.parametrize("title,text,status", [
+    ("Making sure you&#39;re not a bot!", "Loading... Protected by Anubis", "fetch_failed"),
+    ("Just a moment...", "Enable JavaScript and cookies to continue", "fetch_failed"),
+    ("How bot checks work", "Pages say 'verify you are human'. " + "Details. " * 400, "ok"),
+    ("Tom &amp; Jerry", "A short real page.", "ok"),
+])
+async def test_a_bot_check_is_not_saved_as_a_source(tmp_path, title, text, status):
+    fetcher = AsyncMock()
+    fetcher.fetch.return_value = FetchResult(
+        url="https://a.example/1", title=title, text=text, content_hash="", byte_size=1)
+    r = Researcher(AsyncMock(), fetcher, _no_model(), tmp_path)
+    source = await r._fetch_and_save("https://a.example/1", "topic")
+    assert source.status == status and "&" not in source.title.replace(" & ", "")
+    assert bool(list(tmp_path.rglob("*.md"))) == (status == "ok")

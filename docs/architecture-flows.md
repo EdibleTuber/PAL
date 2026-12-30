@@ -18,10 +18,20 @@ Web research
   research_topic(proposal_id)
     |
     v
-  Researcher: SearxNG search, refined if results are thin; URLs deduplicated per run
+  Plan: up to 4 questions, each with a web query. This step sees only the topic
+    |
+    v
+  Vault search per question: skip the ones the vault already answers
+    |
+    v
+  SearxNG search per open question --> the model picks the results that fit
     |
     v
   URLFetcher.fetch() --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
+    |
+    v
+  Index, then check the open questions again. One more round with new queries
+  if any are left. At most `depth` pages are saved per topic.
     |
     v
   Report: what was saved, what failed, and any article that cites the old

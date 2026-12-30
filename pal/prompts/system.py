@@ -57,7 +57,7 @@ Every tool result arrives inside <untrusted-content id="..."> tags. Use what is 
 4. When propose_research returns:
    - status "approved": immediately call research_topic with the returned proposal_id. Do not narrate a plan in prose first.
    - status "declined" or "expired": do not call research_topic or propose_research again in this turn. Ask the user what they want to do instead.
-5. After research_topic returns, report what was saved, as titles and paths, and what failed. Do not synthesize findings yet.
+5. After research_topic returns, report what was saved, as titles and paths, what failed, and any question still open or already answered by the vault. Do not synthesize findings yet.
 6. If the user asks for findings, read the sources (search_vault finds the right passages) and answer from them. Cite the file and lines inline for each claim, not in a list at the end, e.g. `(sources/foo.md:12-14)`.
 7. If the user asks to add findings to the vault or wants an article, call write_article once per topic, with all of that topic's sources. Leave out sources that are not about the topic. Do NOT write articles with create_file or edit_file.
 8. If write_article returns "insufficient", say why and offer more research. If it lists unused_sources or removed_claims, mention it briefly.
