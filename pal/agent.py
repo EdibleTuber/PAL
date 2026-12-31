@@ -1,6 +1,7 @@
 """PALAgent: PAL's agent_core Agent subclass.
 
-Owns the PAL-specific infrastructure (wiki, researcher, tool executor, prompt builder, learning scanner) and implements the
+Owns the PAL-specific infrastructure (wiki, researcher, tool executor,
+prompt builder, learning scanner) and implements the
 chat/command/system-prompt extension points for the agent_core daemon.
 
 Framework managers (profile, wisdom, learning, allowlist, approval_registry,
