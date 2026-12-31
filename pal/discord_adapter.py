@@ -79,6 +79,7 @@ _PAL_TOOL_FORMATTERS: dict[str, Callable[[dict], str]] = {
     "search_vault":      lambda a: f"searching vault for \"{a.get('query', '?')}\"...",
     "lookup_name":       lambda a: f"looking up {a.get('name', '?')}...",
     "outline":           lambda a: f"listing the sections of {a.get('path', '?')}...",
+    "check_answer":      lambda a: "checking the answer against its sources...",
     "edit_file":         lambda a: f"editing {a.get('path', '?')}...",
     "create_file":       lambda a: f"creating {a.get('path', '?')}...",
     "research_topic":    lambda a: a.get("status") or "running research...",

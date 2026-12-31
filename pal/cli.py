@@ -178,6 +178,8 @@ def _tool_progress_label(tool: str, arguments: dict) -> str:
         return f"[looking up {arguments.get('name', '?')}...]"
     if tool == "outline":
         return f"[listing the sections of {arguments.get('path', '?')}...]"
+    if tool == "check_answer":
+        return "[checking the answer against its sources...]"
     if tool == "edit_file":
         return f"[editing {arguments.get('path', '?')}...]"
     if tool == "create_file":
