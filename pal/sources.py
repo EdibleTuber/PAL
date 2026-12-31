@@ -74,6 +74,12 @@ def source_path(url: str) -> str:
     return f"{SOURCES_DIR}/{slug[:60].strip('-')}-{digest}.md"
 
 
+def in_vault(vault_path: Path, url: str) -> bool:
+    """True if this page was saved before, as a file or by chapter."""
+    path = vault_path / source_path(url)
+    return path.exists() or path.with_suffix("").is_dir()
+
+
 def save_source(
     vault_path: Path, *, url: str, title: str, text: str, topic: str = "",
 ) -> SavedSource:

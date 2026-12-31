@@ -113,7 +113,7 @@ async def test_one_arxiv_paper_is_one_candidate_in_a_readable_form(tmp_path):
         _hit("https://site.example/p"),
     ]
     r, fetcher, _ = _researcher(tmp_path, hits, "not a list")
-    await r.research_topic("topic", depth=4)
+    await r.research_topic("topic", depth=3)
     assert _fetched(fetcher) == [
         "https://arxiv.org/html/2606.20502",
         "https://arxiv.org/html/2606.15123",

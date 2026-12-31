@@ -25,9 +25,27 @@ _SEARCH_DOWN_INSTRUCTION = (
 )
 
 
+_READ_FIRST_INSTRUCTION = (
+    "Next, read the sources on this topic, both the new ones and those already in "
+    "the vault. Then decide for yourself whether they cover what the user needs. "
+    "If they do, say so and carry on with the request. Only if something that "
+    "matters is missing, propose research on exactly that."
+)
+
+_READING_TOOLS = frozenset(
+    {"cat", "grep", "search_vault", "read_lines", "head", "tail", "write_article"})
+
+
+def note_tool_use(tool_name: str, ctx) -> None:
+    """Remember that PAL has looked at the vault since its last research run."""
+    if tool_name in _READING_TOOLS:
+        ctx.research_unread = 0
+
+
 def research_stopped(ctx) -> str:
     """What to tell the user once the model proposes research again after a
-    refusal or a failed search. Empty while it has not.
+    refusal or a failed search, or keeps doing so without reading what the last
+    run saved. Empty while it has not.
 
     The state lives on ctx because the daemon builds one per message: it resets
     with the user's next message and cannot reach another channel's turn.
@@ -44,19 +62,35 @@ def refusal_note(tool_name: str, ctx) -> str:
         "propose_research", "research_topic",
     ):
         return f"\n\n{_SEARCH_DOWN_INSTRUCTION}"
+    if _unread(ctx) and tool_name in ("propose_research", "research_topic"):
+        return f"\n\n{_READ_FIRST_INSTRUCTION}"
     return ""
+
+
+def _unread(ctx) -> int:
+    """0 once PAL has read since the last run, else 1 plus its early proposals."""
+    count = getattr(ctx, "research_unread", 0)
+    return count if isinstance(count, int) else 0
+
+
+_SAVED = {
+    "new": "new", "updated": "text changed, saved again", "unchanged": "already in the vault",
+}
 
 
 def _format_research_report(report) -> str:
     """Format a ResearchReport for the LLM."""
     lines = [
-        f"Research complete: {report.total_saved} sources saved, "
-        f"{report.total_failed} failed."
+        f"Research finished: {report.total_saved} new or changed pages saved, "
+        f"{report.total_known} already in the vault, "
+        f"{report.total_failed} could not be read."
     ]
+    if report.total_failed:
+        lines.append("Some sites refuse automated readers. That is normal, not a fault.")
     for result in report.results:
         lines.append(f"\nTopic: {result.topic}")
-        for question in result.covered:
-            lines.append(f"  = the vault already answered: {question}")
+        for question in result.questions:
+            lines.append(f"  looked for: {question}")
         if result.search_error:
             lines.append(f"  ! search failed: {result.search_error}")
         elif result.flagged:
@@ -70,19 +104,17 @@ def _format_research_report(report) -> str:
             if source.path:
                 if len(source.files) > 1:
                     lines.append(
-                        f"    saved by chapter ({source.saved}); write from the chapters that fit:")
+                        f"    saved by chapter ({_SAVED[source.saved]}); write from the chapters that fit:")
                     lines += [f"      source: {f}" for f in source.files]
                 else:
-                    lines.append(f"    source: {source.path} ({source.saved})")
+                    lines.append(f"    source: {source.path} ({_SAVED[source.saved]})")
             for path in source.outdated_articles:
                 lines.append(f"    this page changed; rewrite the article citing it: {path}")
             if source.error:
                 lines.append(f"    error: {source.error}")
-        if result.still_open and not result.checked:
-            lines.append("  Could not check the vault for which questions are answered.")
-        else:
-            for question in result.still_open:
-                lines.append(f"  ? still open: {question}")
+        if not result.indexed:
+            lines.append(
+                "  search_vault may not find the new pages yet; open them by path.")
     return "\n".join(lines)
 
 
@@ -113,11 +145,14 @@ class ProposeResearch(Tool):
             },
             "depth": {
                 "type": "integer",
-                "description": "Most sources to save per topic (1-10, default 3).",
+                "description": "Most new sources to save per topic (1-10, default 3).",
             },
             "rationale": {
                 "type": "string",
-                "description": "One-line reason shown to the user.",
+                "description": (
+                    "Shown to the user, in one or two sentences: what the vault "
+                    "already has on this, and what is missing."
+                ),
             },
         },
         "required": ["rationale"],
@@ -163,6 +198,15 @@ class ProposeResearch(Tool):
                 "Nothing new was saved."
             )
             return "Error: web search is not working."
+        if unread := _unread(ctx):
+            if unread > 1:
+                ctx.research_stopped = (
+                    "The research is done and its pages are saved. I tried to search "
+                    "again before reading them, so I've stopped. Ask me to read them, "
+                    "or tell me what to look for next."
+                )
+            ctx.research_unread = unread + 1
+            return "Error: the pages from the last research run have not been read yet."
 
         ar = ctx.agent.approval_registry
 
@@ -224,9 +268,8 @@ class ResearchTopic(Tool):
     name = "research_topic"
     description = (
         "Execute a research run previously approved via "
-        "propose_research. Works out what the vault is missing on the topic, "
-        "searches the web for it, and saves the full text of the pages that "
-        "fit under sources/. Takes a minute or more. Requires "
+        "propose_research. Searches the web for the topic and saves the full "
+        "text of the pages that fit under sources/. Takes a minute or more. Requires "
         "a proposal_id from an approved (unused, unexpired) "
         "proposal. Returns a structured report."
     )
@@ -277,6 +320,8 @@ class ResearchTopic(Tool):
 
         if report.results and all(r.search_error for r in report.results):
             ctx.search_down = True
+        elif report.total_saved or report.total_known:
+            ctx.research_unread = 1
 
         # The vault's history then holds every version of a page that changed.
         wiki = getattr(ctx.agent, "wiki", None)

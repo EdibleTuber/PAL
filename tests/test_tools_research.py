@@ -160,6 +160,7 @@ async def test_research_topic_runs_approved_proposal(tmp_path):
     report = MagicMock()
     report.total_saved = 3
     report.total_failed = 1
+    report.total_known = 0
     report.results = []
 
     researcher = MagicMock()
@@ -172,9 +173,9 @@ async def test_research_topic_runs_approved_proposal(tmp_path):
     )
     ar.consume.assert_called_once_with("p-1")
     researcher.research_topics.assert_awaited_once_with(["X"], depth=3)
-    assert "Research complete" in result
+    assert "Research finished" in result
     agent.wiki.git_commit.assert_called_once()
-    assert "3 sources saved" in result
+    assert "3 new or changed pages saved" in result
 
 
 async def test_research_topic_unknown_proposal(tmp_path):

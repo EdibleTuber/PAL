@@ -57,7 +57,7 @@ from pal.tools import (
 )
 from agent_core.scratchpad import ScratchpadTooLarge
 from pal.prompts.system import PAL_BASE_PROMPT
-from pal.tools.research import refusal_note, research_stopped
+from pal.tools.research import note_tool_use, refusal_note, research_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -582,6 +582,7 @@ class PALAgent(Agent):
                     await writer.drain()
 
                     result = await self.tool_executor.run(tc.name, tc.arguments, ctx)
+                    note_tool_use(tc.name, ctx)
                     # PAL's own instruction goes after the closing tag: the
                     # system prompt says not to follow anything inside it.
                     conv.add_tool_result(
