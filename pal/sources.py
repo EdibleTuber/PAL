@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
+from pal.pdf_structure import Chapter, chapter_filename
 
 SOURCES_DIR = "sources"
 
@@ -41,8 +42,11 @@ class Source:
 
 @dataclass(frozen=True)
 class SavedSource:
-    path: str
+    path: str    # a file, or the folder of a document saved by chapter
     status: str  # "new" | "updated" | "unchanged"
+    files: tuple[str, ...] = ()    # every file of the document
+    changed: tuple[str, ...] = ()  # those that are new or have new text
+    stale: tuple[str, ...] = ()    # old text: rewritten, or gone from the document
 
 
 def canonical_url(url: str) -> str:
@@ -78,22 +82,64 @@ def save_source(
     if not body.strip():
         raise SourceError(f"no text to save for {url}")
     rel = source_path(url)
-    full = vault_path / rel
-    digest = _digest(body)
-    status = "new"
-    if full.exists():
-        meta, _ = parse_frontmatter(full.read_text())
-        if meta.get("content_hash") == digest:
-            return SavedSource(rel, "unchanged")
-        status = "updated"
-    meta = {
-        "title": " ".join(title.split()) or rel,
-        "url": canonical_url(url),
+    status = _save(vault_path / rel, _web_meta(title or rel, canonical_url(url), topic), body)
+    return SavedSource(
+        rel, status, files=(rel,),
+        changed=() if status == "unchanged" else (rel,),
+        stale=(rel,) if status == "updated" else (),
+    )
+
+
+def save_chapters(
+    vault_path: Path, *, url: str, title: str, chapters: list[Chapter], topic: str = "",
+) -> SavedSource:
+    """Save a long web PDF as a folder with one source per chapter.
+
+    If the PDF has changed, files of chapters it no longer has are kept, because
+    articles may cite them.
+    """
+    folder = source_path(url).removesuffix(".md")
+    before = {
+        str(p.relative_to(vault_path)) for p in (vault_path / folder).glob("*.md")
+    }
+    status = {}
+    for number, chapter in enumerate(chapters, start=1):
+        rel = f"{folder}/{chapter_filename(number, chapter.title)}"
+        meta = {
+            # Browsers open a PDF link with #page=N at that page.
+            **_web_meta(
+                f"{title or folder}: {chapter.title}",
+                f"{canonical_url(url)}#page={chapter.start_page + 1}", topic,
+            ),
+            "section_number": number,
+            "section_range": chapter.page_range,
+        }
+        status[rel] = _save(vault_path / rel, meta, chapter.markdown.strip("\n"))
+    changed = tuple(p for p, s in status.items() if s != "unchanged")
+    stale = tuple(sorted(p for p in before if status.get(p) != "unchanged"))
+    overall = "new" if not before else "updated" if changed or stale else "unchanged"
+    return SavedSource(folder, overall, tuple(status), changed, stale)
+
+
+def _web_meta(title: str, url: str, topic: str) -> dict:
+    return {
+        "title": " ".join(title.split()),
+        "url": url,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "topic": " ".join(topic.split()),
     }
+
+
+def _save(full: Path, meta: dict, body: str) -> str:
+    """Write the file unless its text is already there. Returns the status."""
+    status = "new"
+    if full.exists():
+        old, _ = parse_frontmatter(full.read_text())
+        if old.get("content_hash") == _digest(body):
+            return "unchanged"
+        status = "updated"
     write_source_file(full, meta, body)
-    return SavedSource(rel, status)
+    return status
 
 
 def write_source_file(full: Path, meta: dict, text: str) -> None:

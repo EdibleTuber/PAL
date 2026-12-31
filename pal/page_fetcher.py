@@ -3,23 +3,30 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import re
-import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 
 from agent_core.utils.fetcher import FetchError, FetchResult, URLFetcher, check_url_safety
+from pal.pdf import PdfError, read_chapters, read_outline
+from pal.pdf_structure import Chapter, ChapterBoundary, plan_chapters
 
 MAX_PDF_BYTES = 25_000_000
-MAX_PDF_PAGES = 200  # longer ones are books: slow to index, better split by /import
-_CONVERT_SECONDS = 180
-_SCRIPT = Path(__file__).with_name("pdf_text.py")
+MAX_PDF_PAGES = 200  # longer ones are books: too slow to index during research
+SPLIT_PAGES = 40  # a PDF this long is saved by chapter
+_MIN_CHAPTER_PAGES = 5
 # What word processors put in the title field instead of a title.
 _NOT_A_TITLE = re.compile(r"^(untitled.*|microsoft word.*|.*\.(docx?|tex|dvi|pdf|indd))?$", re.I)
+
+
+@dataclass
+class PdfPage(FetchResult):
+    """A fetched PDF. `chapters` is empty unless it is long enough to split."""
+    chapters: list[Chapter] = field(default_factory=list)
 
 
 class PageFetcher(URLFetcher):
@@ -40,13 +47,17 @@ class PageFetcher(URLFetcher):
                 raise
         return await self._fetch_pdf(url)
 
-    async def _fetch_pdf(self, url: str) -> FetchResult:
+    async def _fetch_pdf(self, url: str) -> PdfPage:
         raw = await self._download(url)
-        async with self._converting:
-            title, text = await _convert(raw)
-        return FetchResult(
-            url=url, title=title, text=text,
+        try:
+            async with self._converting:
+                title, chapters = await _read(raw)
+        except PdfError as exc:
+            raise FetchError(str(exc)) from exc
+        return PdfPage(
+            url=url, title=title, text="\n\n".join(c.markdown for c in chapters),
             content_hash=hashlib.sha256(raw).hexdigest(), byte_size=len(raw),
+            chapters=chapters if len(chapters) > 1 else [],
         )
 
     async def _download(self, url: str) -> bytes:
@@ -66,36 +77,26 @@ class PageFetcher(URLFetcher):
         return bytes(raw)
 
 
-async def _convert(raw: bytes) -> tuple[str, str]:
-    """(title, markdown) of a PDF, converted in a separate process."""
+async def _read(raw: bytes) -> tuple[str, list[Chapter]]:
+    """(title, chapters) of a PDF. Short PDFs have one chapter."""
     with tempfile.TemporaryDirectory(prefix="pal-pdf-") as tmp:
-        pdf, out = Path(tmp) / "in.pdf", Path(tmp) / "out.json"
+        pdf = Path(tmp) / "in.pdf"
         pdf.write_bytes(raw)
-        # -I and the bare environment: no PAL settings or tokens reach the parser.
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", str(_SCRIPT), str(pdf), str(out), str(MAX_PDF_PAGES),
-            cwd=tmp, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "TMPDIR": tmp},
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            code = await asyncio.wait_for(proc.wait(), _CONVERT_SECONDS)
-        except asyncio.TimeoutError:
-            raise FetchError(f"PDF took longer than {_CONVERT_SECONDS}s to read") from None
-        finally:
-            if proc.returncode is None:  # timeout, or the turn was cancelled
-                proc.kill()
-                await proc.wait()
-        if code != 0 or not out.is_file():
-            raise FetchError("the PDF could not be read")
-        result = json.loads(out.read_text(encoding="utf-8"))
-    if result.get("error"):
-        raise FetchError(result["error"])
-    text = result["text"]
-    if not text.strip():
-        raise FetchError("the PDF has no text, only images")
-    title = " ".join(result["title"].split())
+        outline = await read_outline(pdf)
+        if outline.pages > MAX_PDF_PAGES:
+            raise PdfError(
+                f"the PDF has {outline.pages} pages, over the limit of {MAX_PDF_PAGES}; "
+                "download it and use /import"
+            )
+        boundaries: list[ChapterBoundary] = []
+        if outline.pages >= SPLIT_PAGES and outline.boundaries:
+            boundaries = [
+                ChapterBoundary(c.title, c.start_page)
+                for c in plan_chapters(outline.boundaries, outline.pages, _MIN_CHAPTER_PAGES)
+            ]
+        chapters = await read_chapters(pdf, boundaries, outline.pages)
+    title = " ".join(outline.title.split())
     if _NOT_A_TITLE.match(title):
-        heading = re.search(r"^#{1,3} +(.+)$", text, re.M)
+        heading = re.search(r"^#{1,3} +(.+)$", chapters[0].markdown, re.M)
         title = re.sub(r"[*_`]", "", heading.group(1)).strip() if heading else ""
-    return title, text
+    return title, chapters

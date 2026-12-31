@@ -76,3 +76,30 @@ def test_only_real_sources_load(tmp_path, path):
     (vault / "sources/link.md").symlink_to(vault / "notes/private.md")
     with pytest.raises(SourceError):
         load_source(vault, path)
+
+
+def _chapters(*texts):
+    from pal.pdf_structure import Chapter
+    return [Chapter(f"Part {n}", n * 10, n * 10 + 9, t) for n, t in enumerate(texts, 1)]
+
+
+def test_a_long_pdf_is_one_folder_with_a_source_per_chapter(tmp_path):
+    from pal.sources import save_chapters
+    url = "https://site.example/r.pdf"
+    saved = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two"))
+    assert saved.status == "new" and saved.changed == saved.files and not saved.stale
+    source = load_source(tmp_path, saved.files[1])
+    assert (source.title, source.url) == ("R: Part 2", f"{url}#page=21")
+    assert "two" in source.lines
+
+
+def test_a_changed_pdf_reports_what_is_new_and_whose_text_is_old(tmp_path):
+    from pal.sources import save_chapters
+    url = "https://site.example/r.pdf"
+    old = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two", "three"))
+    same = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two", "three"))
+    assert same.status == "unchanged" and not same.changed and not same.stale
+    new = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "TWO"))
+    assert new.status == "updated" and new.changed == (old.files[1],)
+    assert new.stale == old.files[1:]  # rewritten, and gone
+    assert (tmp_path / old.files[2]).exists()

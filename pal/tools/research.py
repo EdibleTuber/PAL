@@ -68,7 +68,12 @@ def _format_research_report(report) -> str:
             lines.append(f"  {marker} {source.title}")
             lines.append(f"    {source.url}")
             if source.path:
-                lines.append(f"    source: {source.path} ({source.saved})")
+                if len(source.files) > 1:
+                    lines.append(
+                        f"    saved by chapter ({source.saved}); write from the chapters that fit:")
+                    lines += [f"      source: {f}" for f in source.files]
+                else:
+                    lines.append(f"    source: {source.path} ({source.saved})")
             for path in source.outdated_articles:
                 lines.append(f"    this page changed; rewrite the article citing it: {path}")
             if source.error:

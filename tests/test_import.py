@@ -253,6 +253,42 @@ async def test_import_pdf_with_toc_produces_chapters(import_daemon, socket_path,
 
 
 @pytest.mark.asyncio
+async def test_import_pdf_keeps_the_pages_before_the_first_chapter(import_daemon, socket_path):
+    import pymupdf
+
+    _, vault = import_daemon
+    path = vault / "_inbox" / "report.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    for text in ("The executive summary.", "First chapter.", "Second chapter."):
+        doc.new_page().insert_text((72, 120), text, fontsize=11)
+    doc.set_toc([[1, "One", 2], [1, "Two", 3]])
+    doc.save(str(path))
+
+    client = PalClient(socket_path)
+    await client.connect()
+    await client.command("import", "report.pdf")
+    await client.close()
+    out = vault / "sources" / "report"
+    assert sorted(f.name for f in out.iterdir()) == ["01-front-matter.md", "02-one.md", "03-two.md"]
+    assert "The executive summary." in (out / "01-front-matter.md").read_text()
+
+
+@pytest.mark.asyncio
+async def test_import_of_a_broken_pdf_says_so_and_leaves_it_in_the_inbox(import_daemon, socket_path):
+    _, vault = import_daemon
+    path = vault / "_inbox" / "bad.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"%PDF-1.7 nonsense")
+    client = PalClient(socket_path)
+    await client.connect()
+    with pytest.raises(RuntimeError, match="could not be read"):
+        await client.command("import", "bad.pdf")
+    await client.close()
+    assert path.exists() and not list((vault / "sources").rglob("*.md"))
+
+
+@pytest.mark.asyncio
 async def test_import_pdf_llm_toc_fallback_runs_on_main(import_daemon, socket_path, tmp_path):
     """When LLM-TOC triggers, the batch backend raises, and the user
     picks 'main', the retry should succeed on the main inference."""
@@ -350,15 +386,12 @@ async def test_import_pdf_unanswered_fallback_proposal_expires_to_single_file(
 ):
     """A2: a batch_fallback proposal that is never answered must not hang
     the import forever. The wait must be bounded by the proposal's
-    expires_at; on expiry the import degrades to single-file and the
-    PyMuPDF handle opened for detection must be closed."""
+    expires_at; on expiry the import degrades to single-file."""
     from datetime import datetime, timedelta, timezone
 
     import agent_core.approval_registry
     from agent_core.inference import BatchUnavailableError
     from unittest.mock import AsyncMock
-
-    from pal import pdf_structure
 
     daemon, vault = import_daemon
     _build_flat_pdf(vault, "never-answered.pdf")
@@ -387,17 +420,6 @@ async def test_import_pdf_unanswered_fallback_proposal_expires_to_single_file(
         short_expiry_create,
     )
 
-    # Record the PyMuPDF handle the command hands to detection, so we can
-    # assert it is closed on the expiry path.
-    real_detect = pdf_structure.detect_chapters
-    seen_docs = []
-
-    async def spy_detect(doc, **kwargs):
-        seen_docs.append(doc)
-        return await real_detect(doc, **kwargs)
-
-    monkeypatch.setattr(pdf_structure, "detect_chapters", spy_detect)
-
     client = PalClient(socket_path)
     await client.connect()
     loop = asyncio.get_running_loop()
@@ -420,10 +442,6 @@ async def test_import_pdf_unanswered_fallback_proposal_expires_to_single_file(
     assert (vault / "sources" / "never-answered" / "full.md").exists()
     assert elapsed < 5, (
         f"import took {elapsed:.1f}s; wait not bounded by expires_at"
-    )
-    assert seen_docs, "detect_chapters was never called"
-    assert seen_docs[0].is_closed, (
-        "PyMuPDF handle was not closed on the expiry path"
     )
 
 

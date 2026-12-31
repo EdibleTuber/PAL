@@ -19,7 +19,7 @@ from agent_core.utils.fetcher import FetchError
 from pal.articles import articles_citing
 from pal.research_plan import Question, answered, new_queries, plan
 from pal.source_picker import fetchable_url, full_text_urls, pick_sources
-from pal.sources import save_source
+from pal.sources import save_chapters, save_source
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,10 @@ def _short_url(url: str, max_len: int = 40) -> str:
 class SourceResult:
     url: str
     title: str
-    path: str = ""  # vault-relative, once saved
+    path: str = ""  # vault-relative, once saved; a folder if saved by chapter
+    files: list[str] = field(default_factory=list)  # the source files
+    changed: list[str] = field(default_factory=list)  # those to index
+    stale: list[str] = field(default_factory=list)  # their old text may be cited
     saved: str = ""  # "new" | "updated" | "unchanged"
     outdated_articles: list[str] = field(default_factory=list)  # cite the old text
     status: str = "ok"
@@ -155,8 +158,7 @@ class Researcher:
     async def _index(self, sources: list[SourceResult]) -> bool:
         """Index new sources and wait, so the next check can find them."""
         paths = [
-            str((self.vault_path / s.path).resolve())
-            for s in sources if s.saved in ("new", "updated")
+            str((self.vault_path / f).resolve()) for s in sources for f in s.changed
         ]
         size = sum(Path(p).stat().st_size for p in paths)
         wait = min(max(_INDEX_WAIT_SECONDS, size / _INDEX_BYTES_PER_SECOND), _INDEX_WAIT_MAX_SECONDS)
@@ -227,16 +229,25 @@ class Researcher:
                 error="the site showed a bot check instead of the page",
             )
         try:
-            saved = save_source(
-                self.vault_path, url=url, title=title, text=fetch_result.text, topic=topic,
-            )
+            chapters = getattr(fetch_result, "chapters", None)
+            if chapters:
+                saved = save_chapters(
+                    self.vault_path, url=url, title=title, chapters=chapters, topic=topic,
+                )
+            else:
+                saved = save_source(
+                    self.vault_path, url=url, title=title, text=fetch_result.text, topic=topic,
+                )
         except Exception as exc:
             # Vault write failure: cost one source, not the whole run.
             self._progress(f"Save failed ({_short_url(url)}): {exc}")
             return SourceResult(url=url, title=title, status="save_failed", error=str(exc))
 
         self._progress(f"Saved: {_short_url(url)}")
-        return SourceResult(url=url, title=title, path=saved.path, saved=saved.status)
+        return SourceResult(
+            url=url, title=title, path=saved.path, saved=saved.status,
+            files=list(saved.files), changed=list(saved.changed), stale=list(saved.stale),
+        )
 
     async def _research_one(self, topic: str, depth: int, verbose: bool) -> ResearchResult:
         """Research one topic, saving at most `depth` pages."""
@@ -306,9 +317,9 @@ class Researcher:
         # _fetch_and_save never raises, so a bad page costs one page.
         sources = await asyncio.gather(*(self._fetch_and_save(h.url, topic) for h in picked))
         for source in sources:
-            if source.saved == "updated":
-                # Their citations point at lines that may have moved.
-                source.outdated_articles = articles_citing(self.vault_path, source.path)
+            # Their citations point at lines that may have moved.
+            source.outdated_articles = sorted(
+                {a for f in source.stale for a in articles_citing(self.vault_path, f)})
         result.sources += sources
         return [s for s in sources if s.status == "ok"]
 
