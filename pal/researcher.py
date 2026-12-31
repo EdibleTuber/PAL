@@ -1,9 +1,9 @@
-"""Researcher -- find out what the vault is missing on a topic, and save it.
+"""Researcher -- find web pages on a topic, and save them as sources.
 
-Each topic gets a few questions. Questions the vault already answers are
-skipped; the rest are searched, the results that fit are fetched and saved as
-sources, and what is still open gets one more round with different queries.
-The limits below hold whatever the model replies.
+Each topic gets a few questions, one search for each, and the results that fit
+are fetched and saved. It does not judge what the vault knows: PAL does that,
+before it proposes research and after it has read what was saved. The limits
+below hold whatever the model replies.
 """
 import asyncio
 import html
@@ -17,17 +17,13 @@ from urllib.parse import urlparse
 
 from agent_core.utils.fetcher import FetchError
 from pal.articles import articles_citing
-from pal.research_plan import Question, answered, new_queries, plan
+from pal.research_plan import Question, plan
 from pal.source_picker import fetchable_url, full_text_urls, pick_sources
-from pal.sources import save_chapters, save_source
+from pal.sources import in_vault, save_chapters, save_source
 
 logger = logging.getLogger(__name__)
 
-# Per topic. Each round makes one search per open question.
-MAX_ROUNDS = 2
-_MAX_CANDIDATES = 24
-_PASSAGES_PER_QUESTION = 8
-_HITS_PER_QUESTION = 24  # enough to be left with passages once notes are dropped
+_MAX_CANDIDATES = 24  # per topic
 # How long to wait for new sources to be indexed. A long report takes minutes.
 _INDEX_WAIT_SECONDS = 120
 _INDEX_WAIT_MAX_SECONDS = 450
@@ -71,9 +67,8 @@ class ResearchResult:
     topic: str
     sources: list[SourceResult] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)
-    covered: list[str] = field(default_factory=list)  # answered before any search
-    still_open: list[str] = field(default_factory=list)
-    checked: bool = True  # False if the vault could not be searched
+    questions: list[str] = field(default_factory=list)  # what was looked for
+    indexed: bool = True  # False if search may not find the new pages yet
     rejected: int = 0  # pages found but not worth fetching
     flagged: bool = False
     search_error: str = ""
@@ -82,7 +77,8 @@ class ResearchResult:
 @dataclass
 class ResearchReport:
     results: list[ResearchResult] = field(default_factory=list)
-    total_saved: int = 0
+    total_saved: int = 0  # new pages, and known ones whose text changed
+    total_known: int = 0  # pages the vault already had
     total_failed: int = 0
     flagged_topics: list[str] = field(default_factory=list)
 
@@ -136,33 +132,8 @@ class Researcher:
                     unique.append(replace(hit, url=url))
         return unique[:_MAX_CANDIDATES]
 
-    async def _split_by_coverage(
-        self, questions: list[Question],
-    ) -> tuple[list[Question], list[Question], bool]:
-        """(answered by the vault, still open, whether the vault was searched)."""
-        if self.retrieval is None:
-            return [], questions, False
-        covered, still_open, checked = [], [], True
-        for q in questions:
-            try:
-                hits = await self.retrieval.search(q.text, limit=_HITS_PER_QUESTION)
-            except Exception as exc:
-                logger.warning("Could not search the vault: %s", exc)
-                checked = False
-                still_open.append(q)
-                continue
-            # Notes are what the user and PAL wrote, not research on the question.
-            passages = [
-                str(h.get("passage") or h.get("summary") or "") for h in hits
-                if not str(h.get("id", "")).startswith("notes/")
-            ]
-            passages = [p for p in passages if p][:_PASSAGES_PER_QUESTION]
-            done = await answered(q.text, passages, self.inference)
-            (covered if done else still_open).append(q)
-        return covered, still_open, checked
-
     async def _index(self, sources: list[SourceResult]) -> bool:
-        """Index new sources and wait, so the next check can find them."""
+        """Index new sources and wait, so PAL can search them right away."""
         paths = [
             str((self.vault_path / f).resolve()) for s in sources for f in s.changed
         ]
@@ -261,59 +232,46 @@ class Researcher:
         result = ResearchResult(topic=topic)
 
         questions = await plan(topic, self.inference)
-        covered, still_open, result.checked = await self._split_by_coverage(questions)
-        result.covered = [q.text for q in covered]
-        if covered:
-            self._progress(f"The vault already answers {len(covered)} of {len(questions)} questions")
-
-        for round_no in range(1, MAX_ROUNDS + 1):
-            left = depth - sum(s.status == "ok" for s in result.sources)
-            if not still_open or left <= 0:
-                break
-            if round_no == 1:
-                queries = [q.query for q in still_open]
-                # Keep some pages back for what the first round leaves open.
-                left -= depth // 3
-            else:
-                queries = await new_queries(
-                    topic, [q.text for q in still_open], result.queries, self.inference,
-                )
-                if not queries:
-                    break
-            result.queries += queries
-            try:
-                candidates = await self._search(queries)
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                self._progress(f"Search failed for {topic}: {error}")
-                if round_no == 1:
-                    result.search_error = error
-                break
-            saved = await self._save_best(topic, still_open, candidates, left, result)
-            if not saved:
-                continue
-            if not await self._index(saved):
-                result.checked = False
-                continue
-            _, still_open, checked = await self._split_by_coverage(still_open)
-            result.checked = result.checked and checked
-
-        result.still_open = [q.text for q in still_open]
-        result.flagged = bool(still_open) and not any(s.status == "ok" for s in result.sources)
+        result.questions = [q.text for q in questions]
+        result.queries = [q.query for q in questions]
+        try:
+            candidates = await self._search(result.queries)
+        except Exception as exc:
+            result.search_error = f"{type(exc).__name__}: {exc}"
+            self._progress(f"Search failed for {topic}: {result.search_error}")
+            candidates = []
+        saved = await self._save_best(topic, questions, candidates, depth, result)
+        result.indexed = await self._index(saved)
+        result.flagged = not saved
         return result
+
+    async def _pick(self, wanted: str, candidates: list, limit: int) -> list:
+        """The candidates that fit, best first, or the first ones if unsure."""
+        picked = await pick_sources(wanted, candidates, limit, self.inference)
+        if picked is None:
+            self._progress("Couldn't check relevance; using the search order")
+            return candidates[:limit]
+        return picked
 
     async def _save_best(
         self, topic: str, questions: list[Question], candidates: list, limit: int,
         result: ResearchResult,
     ) -> list[SourceResult]:
-        """Fetch and save the candidates that fit. Returns those saved."""
+        """Fetch and save the candidates that fit. Returns those saved.
+
+        Pages the vault already has are fetched again, in case they changed, but
+        do not count towards the limit: a repeated run then finds new ones.
+        """
         if not candidates:
             return []
         wanted = f"{topic}\nQuestions to answer:\n" + "\n".join(f"- {q.text}" for q in questions)
-        picked = await pick_sources(wanted, candidates, limit, self.inference)
-        if picked is None:
-            self._progress("Couldn't check relevance; using the search order")
-            picked = candidates[:limit]
+        known = [c for c in candidates if in_vault(self.vault_path, c.url)]
+        new = [c for c in candidates if c not in known]
+        # Chosen apart, or the known pages could crowd out the new ones.
+        picked = [
+            hit for group in (new, known) if group
+            for hit in await self._pick(wanted, group, limit)
+        ]
         result.rejected += len(candidates) - len(picked)
         if not picked:
             self._progress(f"None of the {len(candidates)} pages found fit")
@@ -353,12 +311,15 @@ class Researcher:
         # Tally
         for result in report.results:
             for source in result.sources:
-                if source.status == "ok":
+                if source.status == "ok" and source.saved == "unchanged":
+                    report.total_known += 1
+                elif source.status == "ok":
                     report.total_saved += 1
                 else:
                     report.total_failed += 1
 
         self._progress(
-            f"Research complete: {report.total_saved} saved, {report.total_failed} failed"
+            f"Research complete: {report.total_saved} saved, "
+            f"{report.total_known} already in the vault, {report.total_failed} not readable"
         )
         return report

@@ -12,6 +12,9 @@ Notes
 
 
 Web research
+  PAL reads what the vault has (search_vault, grep) and decides what is missing
+    |
+    v
   propose_research(topic or topics) --> [Approve / Decline / Edit]
     |
     v (on approve)
@@ -21,21 +24,21 @@ Web research
   Plan: up to 4 questions, each with a web query. This step sees only the topic
     |
     v
-  Vault search per question: skip the ones the vault already answers
-    |
-    v
-  SearxNG search per open question --> the model picks the results that fit
+  SearxNG search per question --> the model picks the results that fit
     |
     v
   PageFetcher.fetch() (web pages and PDFs) --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
+  At most `depth` new pages per topic. Pages the vault has are checked for
+  changes and do not count.
     |
     v
-  Index, then check the open questions again. One more round with new queries
-  if any are left. At most `depth` pages are saved per topic.
+  Index, then report: what was looked for, what was saved or already there,
+  what could not be read, and any article that cites the old text of a page
+  that has changed. If search is down, the turn stops there.
     |
     v
-  Report: what was saved, what failed, and any article that cites the old
-  text of a page that has changed. If search is down, the turn stops there.
+  PAL reads the sources and decides whether anything that matters is missing.
+  If so, it proposes research on that. It cannot propose again before reading.
 
 
 Writing an article
