@@ -1,17 +1,18 @@
 # PAL - Personal Agentic Librarian
 
-A CLI conversational companion that manages an Obsidian wiki vault. PAL acts as a personal AI librarian: it can read, search, write, and organize your knowledge base through natural conversation, and it learns from interactions over time.
+A personal AI librarian for a vault of markdown files, running on your own models. PAL researches a topic on the web, saves the full text of the pages it reads, and answers from them with the file and lines each claim came from. It also keeps your notes, and learns from your conversations. You talk to it in a terminal or on Discord.
 
 ## How It Works
 
-PAL runs as a daemon that connects to a local LLM inference server. You interact with it through a terminal REPL. During conversation, PAL can autonomously look up files, search your vault, and write or edit notes, all without you needing to use explicit commands.
+PAL runs as a daemon that connects to a local LLM inference server. During a conversation it searches the vault, reads what it needs, and writes or edits notes when you ask, without explicit commands.
 
 ```
-you> Hey, what's in the vault?
-  [listing vault...]
+you> Will Module.findExportByName("libc.so", "open") still run on Frida 17?
+  [looking up Module.findExportByName...]
+  [reading sources/frida-17-0-0-released.md...]
 
-notes/, sources/
-...
+No, it was removed in Frida 17 (sources/frida-17-0-0-released.md:110-119).
+Look up the module first, then call the method on it: ...
 
 you> My quantum computing note is a wall of text. Can you restructure it with headings?
   [reading notes/quantum.md...]
@@ -23,18 +24,19 @@ Done. I've reorganized the note with sections for...
 Every write is git-committed automatically, so you can always review or revert changes.
 
 During a turn, the model loops over tools until it has an answer. Vault reads feed
-straight back; vault writes are git-committed (and trigger a reindex); web fetches
-and wiki promotions are **consent-gated** — PAL proposes and waits for your approval.
+straight back; vault writes are git-committed (and trigger a reindex); web research,
+batch moves and promoting a learning are **consent-gated**: PAL proposes and waits for
+your approval.
 
 ```mermaid
 flowchart TD
     U["you (CLI / Discord)"] --> D["daemon → handle_chat"]
     D --> M["model"]
     M --> Q{"tool call?"}
-    Q -->|"no"| ANS["stream the answer"] --> U
-    Q -->|"vault read"| R["read_file · list_directory<br/>search_content · search_vault"] --> M
+    Q -->|"no"| ANS["answer with file:lines"] --> U
+    Q -->|"vault read"| R["search_vault · lookup_name<br/>outline · read_lines · grep"] --> M
     Q -->|"vault write"| W["edit_file · create_file · move_file"] --> GC["git commit + reindex"] --> M
-    Q -->|"web / wiki promotion"| P["propose_* (consent-gated)"] --> AP{"you approve?"}
+    Q -->|"research / batch move"| P["propose_* (consent-gated)"] --> AP{"you approve?"}
     AP -->|"yes"| EX["execute → git commit + reindex"] --> M
     AP -->|"no"| M
 ```
@@ -52,6 +54,8 @@ ollama pull qwen2.5:32b     # or any model you want as your chat default
 ```
 
 Already running a llama.cpp server, vLLM, LM Studio, or a remote manager? Skip this step and use its URL below.
+
+Searching the vault (`search_vault`, `lookup_name`, `outline`) needs the collection endpoints of [`inference-server`](https://github.com/EdibleTuber/inference-server). With another server PAL still chats, reads files and uses `grep`. Web research needs a SearxNG instance: see [docs/searxng-setup.md](docs/searxng-setup.md).
 
 **2. Clone and install PAL.**
 
@@ -88,21 +92,21 @@ pal
 You should see a prompt. Try:
 
 ```
-you> make a note about mitmproxy cert pinning
-  [creating notes/mitmproxy-cert-pinning.md...]
+you> make a note: the test phone runs Android 14, and its mitmproxy
+     certificate is in the system store
+  [creating notes/test-phone.md...]
 
-Saved. The note covers common pinning strategies and how mitmproxy's
-certificate injection sidesteps them.
+Saved to notes/test-phone.md.
 
 you> what's in my vault?
   [listing vault...]
 
-notes/mitmproxy-cert-pinning.md
+notes/test-phone.md
 ```
 
 That's it. From here, explore `/help` for commands, or just chat with PAL. Ask it to research a topic, or edit a note -- it'll use tools as needed and ask for approval before searching the web.
 
-**Discord (optional).** If you want mobile access, set `PAL_DISCORD_TOKEN` and `PAL_DISCORD_ALLOWED_USERS` and run `pal-discord` in a third terminal. Each Discord channel keeps its own conversation and scratchpad — see [Per-Channel Context](#per-channel-context) below.
+**Discord (optional).** If you want mobile access, install with `pip install -e ".[discord]"`, set `PAL_DISCORD_TOKEN` and `PAL_DISCORD_ALLOWED_USERS`, and run `pal-discord` in a third terminal. Each Discord channel keeps its own conversation and scratchpad — see [Per-Channel Context](#per-channel-context) below.
 
 ## Architecture
 
@@ -112,13 +116,13 @@ CLI (pal)  ----unix socket---->  Daemon (pal-daemon)  ----HTTP---->  Inference S
 Discord (pal-discord)  --unix socket--+
                                       |
                                       v
-                                  ~/vault (Obsidian wiki, git-tracked)
+                                  ~/vault (markdown, git-tracked)
 ```
 
 - **CLI**: thin REPL client with streaming markdown rendering
 - **Discord**: bot that bridges Discord DMs and mentions to the daemon for mobile access
 - **Daemon**: always-on process that manages conversations, tools, and the vault
-- **Inference Server**: any OpenAI-compatible local LLM. Tested with `gemma-4-26b-a4b-it-q4_k_m` and `Qwen3.5-35B-A3B-Q4_K_M`. Model choice is configurable via `PAL_MODEL` or switched at runtime with `/model`.
+- **Inference Server**: any OpenAI-compatible local LLM. Model choice is configurable via `PAL_MODEL` or switched at runtime with `/model`.
 
 The same topology, including retrieval and the git safety net:
 
@@ -127,8 +131,8 @@ flowchart LR
     CLI["pal — CLI REPL"] -->|"unix socket"| D["pal-daemon"]
     DISC["pal-discord — bot"] -->|"unix socket"| D
     D -->|"HTTP / OpenAI-compatible"| INF["inference server"]
-    D -->|"semantic search / reindex"| RAG[("retrieval index")]
-    D <-->|"read / write"| V[("~/vault — Obsidian wiki")]
+    D -->|"search · lookup · reindex"| RAG[("retrieval index")]
+    D <-->|"read / write"| V[("~/vault — markdown")]
     V -->|"auto git commit on every write"| GIT[("git history")]
 ```
 
@@ -138,7 +142,7 @@ tool/command registries, and worker layer (PARE is the second consumer).
 
 ## Security
 
-PAL is an agentic system that processes untrusted content and executes LLM-directed tool calls. Defense layers include prompt-injection sanitization on web fetches, vault-scoped path traversal checks on every file operation, a domain allowlist on web fetches, Unix-socket filesystem ACLs, an explicit Discord user allowlist, channel ID validation before any filesystem use, and automatic git-commits on every vault write as a safety net.
+PAL is an agentic system that processes untrusted content and executes LLM-directed tool calls. Defense layers include your approval before any web research, marking everything read from files and pages as untrusted data, refusing private network addresses and redirects when fetching, vault-scoped path traversal checks on every file operation, Unix-socket filesystem ACLs, an explicit Discord user allowlist, channel ID validation before any filesystem use, and automatic git-commits on every vault write as a safety net.
 
 Full breakdown in [docs/security.md](docs/security.md).
 
@@ -167,9 +171,8 @@ All settings use environment variables with a `PAL_` prefix. Defaults assume a l
 | `PAL_INFERENCE_URL` | `agent_core/config.py` | Inference server URL |
 | `PAL_MANAGER_TOKEN` | - | Bearer token the manager requires on every request |
 | `PAL_MODEL` | `Qwen3.5-35B-A3B-Q4_K_M` | Model name |
-| `PAL_VAULT_PATH` | `~/vault` | Path to the Obsidian vault |
+| `PAL_VAULT_PATH` | `~/vault` | Path to the vault |
 | `PAL_SOCKET_PATH` | `$XDG_RUNTIME_DIR/pal.sock` | Unix socket path |
-| `PAL_HISTORY_DEPTH` | `50` | In-memory conversation window |
 | `PAL_CONTEXT_WINDOW_TOKENS` | `32768` | Context window PAL budgets for. Older messages are compacted to stay inside it. Set it no higher than the model's own context size |
 | `PAL_MAX_RESPONSE_TOKENS` | `4096` | Longest reply, reserved out of the context window |
 | `PAL_COLLECTION_ID` | `vault` | Retrieval collection ID on the inference server |
@@ -189,7 +192,7 @@ All settings use environment variables with a `PAL_` prefix. Defaults assume a l
 |----------|---------|-------------|
 | `PAL_SCRATCHPAD_MAX_BYTES` | `2048` | Size cap for per-channel scratchpad |
 
-**Batch inference (Phase B):**
+**Batch inference:**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -226,7 +229,7 @@ python -m pal.discord_main
 ```
 
 - Responds to DMs and @mentions in channels
-- Supports slash commands via `!command` syntax (e.g. `!note`, `!search`)
+- Supports slash commands via `!command` syntax (e.g. `!scratch`, `!status`)
 - Shows tool progress as the daemon works
 - Access is restricted to user IDs listed in `PAL_DISCORD_ALLOWED_USERS`
 - **Per-channel isolation**: each Discord channel keeps its own conversation history and scratchpad. Talking to PAL in `#gdb-mcp` doesn't leak into `#general` or your DMs. See [Per-Channel Context](#per-channel-context) below.
@@ -238,7 +241,9 @@ python -m pal.discord_main
 
 Type naturally. PAL streams responses with live markdown rendering and uses tools to read, search, edit, and write your vault.
 
-Web research and batch moves go through a consent-gated proposal flow. When PAL wants to research a topic, it sends an approval prompt; you review and click approve, decline, or edit.
+**Answers from the vault** cite the file and lines inline, like `(sources/page.md:12-14)`, so you can open the file and check. If a longer answer cites nothing, PAL revises it once before you see it. The check does not judge whether a citation is right, so look before relying on one. Anything PAL adds from its own knowledge should be marked as such.
+
+**Web research and batch moves** go through a consent-gated proposal flow. When PAL wants to research a topic, it sends an approval prompt; you review and click approve, decline, or edit.
 
 ```
 you> research the topics in notes/queue.md
@@ -263,14 +268,16 @@ The full set of tools PAL has during a chat turn is in [Chat Tools](#chat-tools)
 | Command | Description |
 |---------|-------------|
 | `/scratch <text>` | Append a timestamped note to this channel's scratchpad (see [Per-Channel Context](#per-channel-context)) |
+| `/import <file>` | Import a document from `_inbox/` (see [Document Import](#document-import)) |
+| `/clear` | Reset this channel's conversation |
 | `/learn` | Extract learnings from the conversation |
-| `/learnings` | List saved learnings |
-| `/promote <id>` | Promote a learning to active wisdom |
-| `/rate <id> <1-5>` | Rate a learning |
-| `/profile [set]` | View or update your profile |
+| `/learnings` | List captured learnings |
+| `/promote <slug>` | Promote a learning to active wisdom |
+| `/rate <rating> [comment]` | Add a rating of the session to the learning log, e.g. `good` or `5/5` |
+| `/profile [set <text>]` | View or replace your profile |
 | `/wisdom` | List, add, or remove wisdom entries |
 | `/lint` | Run a vault health check |
-| `/model [name\|list\|default]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, background tasks). |
+| `/model [list\|default\|[--target <slot>] <name>]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, background tasks). |
 | `/think [on\|off\|auto\|show\|hide]` | Control reasoning output for the current session |
 | `/context` | Show context budget: last-turn tokens + component byte sizes |
 | `/status` | Show active model, config default, server, and vault info |
@@ -285,20 +292,22 @@ These are used automatically by the LLM during conversation. You don't invoke th
 
 | Tool | Description |
 |------|-------------|
-| `read_file` | Read a vault file |
-| `list_directory` | List vault directory contents (paginated) |
-| `search_content` | Keyword search across files |
-| `search_vault` | Semantic search via retrieval API |
+| `search_vault` | Search by meaning and by exact words; returns the matching passage and its lines |
 | `lookup_name` | Every place an exact name appears, grouped into changed, documented, used and mentioned |
 | `outline` | The headings of a file with the lines of each section |
+| `grep` | Every line that matches a string or regex |
+| `cat`, `head`, `tail`, `read_lines` | Read a file or part of it, with line numbers |
+| `ls`, `find` | List a directory, or find files by name |
 
 **Vault writes:**
 
 | Tool | Description |
 |------|-------------|
-| `edit_file` | Rewrite a file's body (preserves frontmatter) |
+| `edit_file` | Rewrite a note's body (preserves frontmatter) |
+| `replace_in_file` | Replace one piece of text in a note |
 | `create_file` | Create a note under `notes/` |
 | `move_file` | Move or rename a single file |
+| `delete_file` | Delete a file; git keeps the earlier version |
 
 **Batch moves:**
 
@@ -311,7 +320,6 @@ These are used automatically by the LLM during conversation. You don't invoke th
 
 | Tool | Description |
 |------|-------------|
-| `search_web` | SearxNG preview query; titles + snippets, no fetch |
 | `propose_research` | Propose a full research run; blocks on user approval |
 | `research_topic` | Execute an approved research run |
 
@@ -334,9 +342,7 @@ These are used automatically by the LLM during conversation. You don't invoke th
 | `add_learning` | Save a durable lesson extracted from conversation |
 | `propose_promote` | Propose promoting a learning to active wisdom |
 
-Write tools are restricted to non-system directories and every write is git-committed.
-
-Write tools (`reorg`, `create_file`, `edit_file`, `move_file`) automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
+Write tools are restricted to non-system directories and every write is git-committed. They automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
 
 #### Research pipeline
 
@@ -344,13 +350,18 @@ The signature consent-gated flow: PAL proposes a research run, and only after yo
 approve does it touch the network. The full text of each page is saved, and
 reaches the model only as marked, untrusted data.
 
+A page that is already saved is fetched again, and replaced if its text has changed.
+Notes that cite it get the new line numbers. Where the cited lines are gone, the
+citation is marked `source changed` with the date, and the old text is in the vault's
+git history.
+
 ```mermaid
 flowchart LR
     PR["propose_research"] --> AP{"you approve?"}
     AP -->|"no"| X["dropped"]
     AP -->|"yes"| RT["research_topic"]
-    RT --> SW["search_web (SearxNG)"]
-    SW --> FE["fetch URLs<br/>(allowlist + injection sanitization)"]
+    RT --> SW["search (SearxNG)<br/>the model picks what fits"]
+    SW --> FE["fetch pages and PDFs"]
     FE --> Q[("sources/ — full text")]
     Q --> GC["git commit + reindex"]
 ```
@@ -363,10 +374,10 @@ flowchart LR
   _profile/            # User profile (injected into system prompt)
   _wisdom/             # Active wisdom entries (injected into system prompt)
   _learning/           # Extracted learnings from conversations
-  _config/             # Configuration (web search allowlist)
+  _config/             # Configuration
   _channels/           # Per-channel state (<agent>/<channel_id>/: history.jsonl, scratch.md)
   _inbox/              # Files waiting for /import; done/ holds the originals
-  sources/             # Full text of fetched pages and imported documents, never edited
+  sources/             # Full text of fetched pages and imported documents, never edited by hand or by PAL
   notes/               # Your notes
 ```
 
@@ -381,13 +392,13 @@ PAL learns from conversations over time:
 1. **Learnings** are extracted from conversations via `/learn` and stored in `_learning/`.
 2. **Wisdom** entries are promoted from learnings via `/promote` and stored in `_wisdom/`. Active wisdom is injected into the system prompt on every chat turn.
 3. **Profile** facts about the user are stored in `_profile/` and also injected into every prompt.
-4. **Ratings** via `/rate` help surface the most useful learnings for promotion.
+4. **Ratings** of a session, given with `/rate`, are kept in a log beside the learnings.
 
 ```mermaid
 flowchart LR
     C["conversation"] --> SC["post-turn scanner · /learn"]
     SC --> L[("_learning/ — extracted lessons")]
-    L -->|"/rate surfaces the useful ones"| PM["/promote"]
+    L --> PM["/promote"]
     PM --> W[("_wisdom/ — active")]
     PROF[("_profile/ — user facts")] --> SP["system prompt<br/>(injected every turn)"]
     W --> SP
@@ -397,30 +408,26 @@ flowchart LR
 
 PAL scopes conversation history and a per-channel scratchpad by Discord channel (or a `cli-default` sentinel for the CLI), so different channels stay isolated and context survives daemon restarts.
 
-**Conversation history.** Each channel's turns are appended to a JSONL log at `<vault>/_channels/pal/<channel_id>/history.jsonl`. On the first message to a channel after a daemon restart, the log is replayed to rebuild in-memory state. The on-disk log grows unbounded; the in-memory window still honors `PAL_HISTORY_DEPTH`. History is not git-tracked (mechanical state, not knowledge).
+**Conversation history.** Each channel's turns are appended to a JSONL log at `<vault>/_channels/pal/<channel_id>/history.jsonl`. On the first message to a channel after a daemon restart, the log is replayed to rebuild in-memory state. The on-disk log grows unbounded; what the model sees is compacted to fit `PAL_CONTEXT_WINDOW_TOKENS`. History is not git-tracked (mechanical state, not knowledge).
 
 **Scratchpad.** Each channel has a free-form markdown file at `<vault>/_channels/pal/<channel_id>/scratch.md`, git-tracked, auto-injected into PAL's system prompt for every turn in that channel. Two update paths:
 
 - `update_scratch` tool: PAL replaces the scratchpad wholesale when it decides something is worth recording ("current phase: 2", "we chose FastMCP", etc.).
 - `/scratch <text>` slash command: you append a timestamped line yourself.
 
-The scratchpad is capped at `PAL_SCRATCHPAD_MAX_BYTES` (default 2 KB) to keep it as working state, not a second wiki. Oversized writes fail cleanly; PAL prunes and retries.
+The scratchpad is capped at `PAL_SCRATCHPAD_MAX_BYTES` (default 2 KB) to keep it as working state, not a second set of notes. Oversized writes fail cleanly; PAL prunes and retries.
 
-**CLI behavior.** The CLI always uses channel_id `cli-default`. Your CLI conversation now persists across daemon restarts (was ephemeral before). To start fresh, delete or rename `<vault>/_channels/pal/cli-default/history.jsonl`.
+**CLI behavior.** The CLI always uses channel_id `cli-default`. Your CLI conversation persists across daemon restarts. To start fresh, use `/clear`.
 
 **Discord behavior.** `on_message` forwards `message.channel.id`; each channel gets its own conversation and scratchpad on first use.
 
-## Batch Inference (Phase B)
+## Batch Inference
 
 PAL can route latency-tolerant background workloads (picking sources, learning scanner, PDF TOC detection) to a second inference slot, keeping the chat GPU undisturbed.
 
-**How it works.** The inference server exposes two slots via one manager endpoint (default in `agent_core/config.py`):
-- `main`: Tesla P40 / CUDA, runs the chat model.
-- `batch`: AMD Vega iGPU / Vulkan, runs the batch model (`PAL_BATCH_MODEL`, defaults to the main model).
+**How it works.** The inference server exposes several slots behind one endpoint and routes each request to the slot that has the requested model loaded. PAL sends background work to `PAL_BATCH_MODEL`; load that model on a slot other than the chat model's.
 
-The manager routes `/v1/chat/completions` to whichever slot has the requested model loaded. PAL exposes the dual-backend through `PAL_BATCH_*` config.
-
-**Enabling.** Set `PAL_BATCH_ENABLED=true` and restart the daemon. With the flag off, PAL behaves identically to pre-Phase-B (everything on main). `PAL_BATCH_MODEL` picks the batch model name; `PAL_BATCH_INFERENCE_URL` overrides the batch manager URL (usually the same as main).
+**Enabling.** Set `PAL_BATCH_ENABLED=true` and restart the daemon. With the flag off, everything runs on the chat model. `PAL_BATCH_MODEL` picks the batch model name; `PAL_BATCH_INFERENCE_URL` overrides the batch manager URL (usually the same as main).
 
 **Outage behavior.** If the batch slot returns `batch_unavailable`, PDF TOC detection surfaces a `BatchFallbackProposal` with retry / run-on-main / skip options. Background callers (learning scanner) log and skip silently.
 
@@ -448,7 +455,7 @@ PAL draws from:
 
 - **PAI** (danielmiessler/Personal_AI_Infrastructure) for the algorithm, TELOS, and learning loop methodology
 - **Mother** (pi-mono) for the learning system implementation (ratings, learnings, wisdom, relationships)
-- **Karpathy's LLM knowledge base pattern** for raw ingestion, LLM-compiled wiki, and index-based navigation
+- **Karpathy's LLM knowledge base pattern** for keeping raw sources as the basis of what the model knows
 
 ## License
 

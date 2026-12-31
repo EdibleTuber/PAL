@@ -109,14 +109,14 @@ Agent decides which tool to call
   _learning/             Extracted learnings from conversations
     *.md
     ratings.md           Append-only rating log
-  _config/
-    allowlist.md         Domain allowlist for web fetches (research_topic)
+  _config/pal/
+    allowlist.md         Domains for agent_core's fetch_url, which PAL turns off
   _inbox/                Files waiting for /import; originals end up in done/
-  sources/               Full text of web pages and imported documents, never edited
+  sources/               Full text of web pages and imported documents, never edited by hand or by PAL
   notes/                 The user's notes
 ```
 
-Underscore-prefixed directories are system-managed. They are hidden from the agent's `list_directory` and `search_content` tools but are read by the daemon for system prompt injection (profile, wisdom) and internal operations (learning, allowlist).
+Underscore-prefixed directories are system-managed. They are hidden from the agent's file tools but are read by the daemon for system prompt injection (profile, wisdom) and internal operations (learning).
 
 ## Data Access Summary
 
