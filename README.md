@@ -140,6 +140,9 @@ PAL is built on [`agent_core`](https://github.com/EdibleTuber/agent_core), the
 shared library that provides the daemon runtime, inference/retrieval clients,
 tool/command registries, and worker layer (PARE is the second consumer).
 
+How a chat turn, search, research and indexing work step by step is in
+[docs/architecture-flows.md](docs/architecture-flows.md).
+
 ## Security
 
 PAL is an agentic system that processes untrusted content and executes LLM-directed tool calls. Defense layers include your approval before any web research, marking everything read from files and pages as untrusted data, refusing private network addresses and redirects when fetching, vault-scoped path traversal checks on every file operation, Unix-socket filesystem ACLs, an explicit Discord user allowlist, channel ID validation before any filesystem use, and automatic git-commits on every vault write as a safety net.
