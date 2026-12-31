@@ -52,7 +52,7 @@ User asks a question
   v
 Agent decides which tool to call
   |
-  +---> search_vault (semantic)        search_content (keyword)
+  +---> search_vault (meaning + words)  grep (keyword)
   |       |                               |
   |       v                               v
   |     RetrievalClient.search()        vault_path.rglob("*.md")
@@ -82,7 +82,7 @@ Agent decides which tool to call
   |               v
   |             Full document content
   |
-  +---> read_file (direct)             list_directory
+  +---> cat, read_lines (direct)       ls
   |       |                               |
   |       v                               v
   |     Path.read_text()               Path.iterdir()
