@@ -33,7 +33,7 @@ _READ_FIRST_INSTRUCTION = (
 )
 
 _READING_TOOLS = frozenset(
-    {"cat", "grep", "search_vault", "read_lines", "head", "tail"})
+    {"cat", "grep", "search_vault", "read_lines", "head", "tail", "lookup_name"})
 
 
 def note_tool_use(tool_name: str, ctx) -> None:

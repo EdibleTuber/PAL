@@ -271,3 +271,13 @@ async def test_on_message_continues_when_typing_rate_limited(monkeypatch):
 
     assert captured.get("chat_text") == "hello"
     assert fake_msg.channel.send.called, "expected reply despite typing 429"
+
+
+def test_vault_lookups_have_labels_in_discord_and_the_terminal():
+    from pal.cli import _tool_progress_label
+    for tool, args, words in (
+        ("lookup_name", {"name": "Module.load"}, "looking up Module.load"),
+        ("outline", {"path": "sources/a.md"}, "sections of sources/a.md"),
+    ):
+        assert words in format_tool_progress(tool, args)
+        assert words in _tool_progress_label(tool, args)

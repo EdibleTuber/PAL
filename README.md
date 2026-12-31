@@ -289,6 +289,8 @@ These are used automatically by the LLM during conversation. You don't invoke th
 | `list_directory` | List vault directory contents (paginated) |
 | `search_content` | Keyword search across files |
 | `search_vault` | Semantic search via retrieval API |
+| `lookup_name` | Every place an exact name appears, grouped into changed, documented, used and mentioned |
+| `outline` | The headings of a file with the lines of each section |
 
 **Vault writes:**
 
