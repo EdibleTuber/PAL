@@ -101,4 +101,6 @@ def test_a_changed_pdf_reports_what_is_new_and_keeps_the_rest(tmp_path):
     assert same.status == "unchanged" and not same.changed
     new = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "TWO"))
     assert new.status == "updated" and new.changed == (old.files[1],)
+    fewer = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one"))
+    assert fewer.status == "updated" and not fewer.changed
     assert (tmp_path / old.files[2]).exists()
