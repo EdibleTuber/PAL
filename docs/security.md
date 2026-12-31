@@ -31,7 +31,7 @@ The retrieval client is an HTTP client that never touches the vault filesystem. 
 - PAL fetches only during a research run you approved (`propose_research` / `research_topic`). There is no domain allowlist on it: the pages come from the search results. `_config/pal/allowlist.md` applies only to agent_core's `fetch_url` tool, which PAL turns off
 - Private, loopback and reserved addresses are refused, for literal IPs and for names that resolve to them
 - Only `http` and `https` schemes are accepted
-- Redirects are not followed (prevents SSRF via open redirects to internal hosts)
+- Redirects are followed only within the same site, such as from `/docs` to `/docs/` or from `http` to `https`, and every address is checked before it is asked. A redirect to another site, to the home page or to a sign-in page is refused (prevents SSRF via open redirects to internal hosts, and saving the wrong page as a source)
 - Content-Type is validated and response size is capped (`PAL_FETCH_MAX_BYTES`)
 
 ## Access Control
