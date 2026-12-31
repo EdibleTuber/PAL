@@ -15,7 +15,7 @@ class WaitForReindex(Tool):
     name = "wait_for_reindex"
     description = (
         "Poll a reindex job until it finishes or times out. Use after "
-        "compile/consolidate/reorg/edit/create when you need to be sure "
+        "reorg/edit/create when you need to be sure "
         "the new content is searchable via search_vault before answering. "
         "Most of the time you do NOT need this -- the reindex runs "
         "automatically and finishes within a second or two. Call this "

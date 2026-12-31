@@ -18,14 +18,9 @@ logger = logging.getLogger(__name__)
 class ProposeReorg(Tool):
     name = "propose_reorg"
     description = (
-        "Propose a batch of vault reorganization operations. "
-        "Supported op types: 'move' renames src to dst (dst must "
-        "not exist); 'merge' combines src into an existing dst and "
-        "removes src after success. Use 'merge' to consolidate "
-        "duplicate articles and for cleanup after content has been "
-        "folded into a canonical article. There is no separate "
-        "delete op; merge into the target article is the only way "
-        "to remove a source file. Prefer batches of 3-5 operations "
+        "Propose moving several notes at once. Each 'move' renames src "
+        "to dst (dst must not exist) and updates links to it. For one "
+        "file use move_file. Prefer batches of 3-5 operations "
         "so the approval prompt stays scannable. Use exact filenames "
         "from ls output, including any unicode characters. "
         "Do not paraphrase or approximate filename text. Blocks until "
@@ -42,7 +37,7 @@ class ProposeReorg(Tool):
                     "properties": {
                         "type": {
                             "type": "string",
-                            "enum": ["move", "merge"],
+                            "enum": ["move"],
                         },
                         "src": {
                             "type": "string",
@@ -54,8 +49,7 @@ class ProposeReorg(Tool):
                         "dst": {
                             "type": "string",
                             "description": (
-                                "Vault-relative destination path. For 'move': must "
-                                "not exist. For 'merge': must already exist."
+                                "Vault-relative destination path. Must not exist."
                             ),
                         },
                     },
@@ -320,7 +314,7 @@ class Reorg(Tool):
             "per_op": per_op,
             "_note": (
                 "Trust src_exists_after and dst_exists_after for each op. "
-                "A successful move or merge must show src_exists_after=false "
+                "A successful move must show src_exists_after=false "
                 "and dst_exists_after=true."
             ),
         }

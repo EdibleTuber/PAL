@@ -263,7 +263,7 @@ async def test_research_topics_survives_save_failure_and_continues(tmp_path):
     assert report.total_failed == 1
 
 
-async def test_research_indexes_new_pages_and_names_outdated_articles(tmp_path):
+async def test_research_indexes_only_new_or_changed_pages(tmp_path):
     fetcher = _ok_fetcher()
     ws = AsyncMock()
     ws.search.return_value = [SearchResult(url="https://a.example/1", title="A1", snippet="s")]
@@ -278,17 +278,14 @@ async def test_research_indexes_new_pages_and_names_outdated_articles(tmp_path):
     assert first.saved == "new" and "Body text." in full.read_text()
     retrieval.trigger_reindex.assert_awaited_once_with(paths=[str(full)])
 
-    article = tmp_path / "articles" / "AI" / "x.md"
-    article.parent.mkdir(parents=True)
-    article.write_text(f"---\ntitle: X\nsources:\n- path: {first.path}\n  hash: h\n---\n\nText\n")
-
     same = (await r.research_topic("alpha")).results[0].sources[0]
-    assert (same.saved, same.outdated_articles) == ("unchanged", [])
+    assert same.saved == "unchanged"
     assert retrieval.trigger_reindex.await_count == 1
 
     fetcher.fetch.return_value.text = "# A1\n\nNew text."
     changed = (await r.research_topic("alpha")).results[0].sources[0]
-    assert (changed.saved, changed.outdated_articles) == ("updated", ["articles/AI/x.md"])
+    assert changed.saved == "updated"
+    assert retrieval.trigger_reindex.await_count == 2
 
 
 async def test_one_failed_search_keeps_the_other_topics(tmp_path):

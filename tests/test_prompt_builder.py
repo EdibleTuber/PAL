@@ -73,17 +73,14 @@ def test_base_prompt_constrains_default_depth():
     assert "do not inflate depth" in lower or "only propose higher depth" in lower
 
 
-def test_base_prompt_routes_articles_through_write_article():
-    assert "write_article" in PAL_BASE_PROMPT
-    assert "do not write articles with create_file" in PAL_BASE_PROMPT.lower()
-
-
 def test_base_prompt_names_only_tools_and_folders_that_exist():
     import re
 
     import pal.tools
 
-    for gone in ("compile", "url_fix", "raw/", "summaries/"):
+    for gone in (
+        "compile", "url_fix", "raw/", "summaries/", "article", "propose_consolidate", "merge",
+    ):
         assert gone not in PAL_BASE_PROMPT
     real = {getattr(pal.tools, name).name for name in pal.tools.__all__}
     named = set(re.findall(
@@ -91,30 +88,21 @@ def test_base_prompt_names_only_tools_and_folders_that_exist():
     assert named and named <= real
 
 
-def test_base_prompt_mentions_consolidate_tool():
-    assert "consolidate" in PAL_BASE_PROMPT.lower()
-    assert "propose_consolidate" in PAL_BASE_PROMPT
+def test_base_prompt_says_when_a_note_is_wanted():
+    lower = PAL_BASE_PROMPT.lower()
+    assert "only when the user asks for one" in lower
+    assert "once per conversation" in lower
+    assert "save it as a note only if they ask" in lower
+
+
+def test_base_prompt_asks_to_check_newer_sources():
+    lower = PAL_BASE_PROMPT.lower()
+    assert "newer source" in lower and "removed" in lower
 
 
 def test_base_prompt_mentions_wait_for_reindex():
     assert "wait_for_reindex" in PAL_BASE_PROMPT
     assert "reindex" in PAL_BASE_PROMPT.lower()
-
-
-def test_base_prompt_mentions_promote_synthesis_tool():
-    assert "propose_promote_synthesis" in PAL_BASE_PROMPT
-
-
-def test_base_prompt_includes_chat_promotion_nudge():
-    lower = PAL_BASE_PROMPT.lower()
-    assert "want me to save a note" in lower
-    assert "once per conversation" in lower
-
-
-def test_base_prompt_includes_banner_reaction_rule():
-    assert "chat-derived synthesis" in PAL_BASE_PROMPT
-    lower = PAL_BASE_PROMPT.lower()
-    assert "previous chat" in lower or "prior conversation" in lower
 
 
 def test_base_prompt_describes_vault_write_envelope():

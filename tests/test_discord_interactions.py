@@ -316,8 +316,8 @@ def test_extract_modal_field_values_handles_missing():
     assert extract_modal_field_values({"components": []}) == []
 
 
-from pal.discord_interactions import build_consolidate_proposal_embed, build_reorg_proposal_embed
-from pal.protocol import ConsolidateProposalMessage, ReorgProposalMessage
+from pal.discord_interactions import build_reorg_proposal_embed
+from pal.protocol import ReorgProposalMessage
 
 
 def test_reorg_embed_includes_operations_and_references_count():
@@ -325,7 +325,7 @@ def test_reorg_embed_includes_operations_and_references_count():
         proposal_id="xyz-1",
         operations=[
             {"type": "move", "src": "A.md", "dst": "B.md"},
-            {"type": "merge", "src": "C.md", "dst": "D.md"},
+            {"type": "move", "src": "C.md", "dst": "D.md"},
         ],
         rationale="test rationale",
         references_preview=4,
@@ -334,7 +334,7 @@ def test_reorg_embed_includes_operations_and_references_count():
     assert "reorg" in embed.title.lower()
     ops_field = next(f for f in embed.fields if "Operations" in f.name)
     assert "[move]" in ops_field.value
-    assert "[merge]" in ops_field.value
+    assert "[move]" in ops_field.value
     assert "A.md" in ops_field.value
     assert "B.md" in ops_field.value
     refs_field = next(f for f in embed.fields if "rewrite" in f.name.lower() or "link" in f.name.lower())
@@ -417,32 +417,6 @@ def test_compile_embed_fits_under_discord_field_limit():
     assert "more" in summaries_field.value
 
 
-def test_parse_button_custom_id_accepts_consolidate():
-    assert parse_button_custom_id("consolidate:approve:abc-1") == ("consolidate", "approve", "abc-1")
-    assert parse_button_custom_id("consolidate:decline:abc-1") == ("consolidate", "decline", "abc-1")
-
-
-def test_build_consolidate_proposal_embed():
-    msg = ConsolidateProposalMessage(
-        proposal_id="abc-1",
-        source_paths=["Security/a.md", "Security/b.md"],
-        target_path="Security/Combined.md",
-        target_title="Combined",
-        rationale="merge overlapping notes",
-    )
-    embed, view = build_consolidate_proposal_embed(msg)
-    assert embed.title == "PAL proposes consolidate"
-    # sources are rendered as a field
-    field_names = [f.name for f in embed.fields]
-    assert any("Sources" in n for n in field_names)
-    assert any("Target" in n for n in field_names)
-    # buttons carry the consolidate kind
-    ids = [item.custom_id for item in view.children]
-    assert "consolidate:approve:abc-1" in ids
-    assert "consolidate:decline:abc-1" in ids
-    assert "consolidate:edit:abc-1" in ids
-
-
 def test_batch_fallback_view_has_three_buttons():
     from pal.discord_interactions import BatchFallbackView
 
@@ -451,7 +425,7 @@ def test_batch_fallback_view_has_three_buttons():
 
     view = BatchFallbackView(
         proposal_id="p1",
-        caller="categorizer",
+        caller="llm_toc",
         send_choice_callback=noop_send,
     )
     labels = [c.label for c in view.children]
@@ -471,7 +445,7 @@ async def test_batch_fallback_view_retry_button_sends_retry():
 
     view = BatchFallbackView(
         proposal_id="p1",
-        caller="categorizer",
+        caller="llm_toc",
         send_choice_callback=capture_send,
     )
 
@@ -494,7 +468,7 @@ async def test_batch_fallback_view_main_button_sends_main():
 
     view = BatchFallbackView(
         proposal_id="p1",
-        caller="categorizer",
+        caller="llm_toc",
         send_choice_callback=capture_send,
     )
 
@@ -516,7 +490,7 @@ async def test_batch_fallback_view_skip_button_sends_skip():
 
     view = BatchFallbackView(
         proposal_id="p1",
-        caller="categorizer",
+        caller="llm_toc",
         send_choice_callback=capture_send,
     )
 

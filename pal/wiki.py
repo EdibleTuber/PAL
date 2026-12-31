@@ -1,8 +1,8 @@
-"""WikiManager — read, write, and manage markdown articles in the vault.
+"""WikiManager — read, write, and manage the user's markdown notes in the vault.
 
-All articles are markdown files with YAML frontmatter. The vault is
+All notes are markdown files with YAML frontmatter. The vault is
 organized into topic directories. System directories (prefixed with _)
-are managed by PAL and should not appear in user-facing article lists.
+are managed by PAL and should not appear in user-facing note lists.
 """
 import logging
 import re
@@ -11,10 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
-from pal.articles import list_articles as list_sourced_articles
-from pal.sources import SOURCES_DIR, SourceError, load_source
+from pal.sources import SOURCES_DIR
 
 logger = logging.getLogger(__name__)
+
+NOTES_DIR = "notes"
+
 
 class WikiManager:
     def __init__(self, vault_path: Path) -> None:
@@ -36,7 +38,7 @@ class WikiManager:
             index_path.write_text(
                 "---\ntitle: Vault Index\n---\n\n"
                 "# Vault Index\n\n"
-                "_Auto-maintained by PAL. Lists all articles in the vault._\n"
+                "_Auto-maintained by PAL. Lists all notes in the vault._\n"
             )
 
     def write_article(
@@ -47,7 +49,7 @@ class WikiManager:
         tags: list[str] | None = None,
         rebuild_index: bool = True,
     ) -> Path:
-        """Write or update a markdown article in the vault.
+        """Write or update a markdown note in the vault.
 
         Creates parent directories as needed. Preserves the original
         'created' timestamp on updates and sets 'updated'.
@@ -77,7 +79,7 @@ class WikiManager:
 
         content = serialize_frontmatter(meta, body)
         full_path.write_text(content)
-        logger.info("Wrote article: %s", path)
+        logger.info("Wrote note: %s", path)
 
         if rebuild_index:
             self.rebuild_index()
@@ -102,7 +104,7 @@ class WikiManager:
         return rel.parts[0] == SOURCES_DIR or any(p.startswith("_") for p in rel.parts)
 
     def list_articles(self) -> list[dict]:
-        """List all articles and notes in the vault, not sources or system files.
+        """List all notes in the vault, not sources or system files.
 
         Returns a list of dicts with 'path' and 'title' keys.
         """
@@ -119,10 +121,10 @@ class WikiManager:
         return articles
 
     def rebuild_index(self) -> None:
-        """Rebuild _index.md from all articles in the vault.
+        """Rebuild _index.md from all notes in the vault.
 
-        Groups articles by their top-level directory, with a summary line
-        for each article showing path and title.
+        Groups notes by their top-level directory, with a summary line
+        for each note showing path and title.
         """
         articles = self.list_articles()
         groups: dict[str, list[dict]] = {}
@@ -132,10 +134,10 @@ class WikiManager:
             groups.setdefault(group, []).append(article)
 
         lines = ["# Vault Index\n"]
-        lines.append("_Auto-maintained by PAL. Lists all articles in the vault._\n")
+        lines.append("_Auto-maintained by PAL. Lists all notes in the vault._\n")
 
         if not groups:
-            lines.append("_No articles yet._\n")
+            lines.append("_No notes yet._\n")
         else:
             for group_name in sorted(groups):
                 lines.append(f"\n## {group_name}\n")
@@ -147,7 +149,7 @@ class WikiManager:
         meta = {"title": "Vault Index"}
         index_path = self.vault_path / "_index.md"
         index_path.write_text(serialize_frontmatter(meta, body))
-        logger.info("Rebuilt vault index (%d articles)", len(articles))
+        logger.info("Rebuilt vault index (%d notes)", len(articles))
 
     def git_init(self) -> None:
         """Initialize a git repo in the vault if one doesn't exist."""
@@ -225,7 +227,6 @@ class WikiManager:
         Checks:
         - Missing title in frontmatter
         - Broken wiki-style links ([[target]])
-        - Articles whose sources are gone or have changed since
         """
         issues = []
         all_paths = set()
@@ -256,15 +257,5 @@ class WikiManager:
                         "path": path_str,
                         "issue": f"Broken link: [[{target}]] — target not found",
                     })
-
-        for article in list_sourced_articles(self.vault_path):
-            for path, cited_hash in article.sources.items():
-                try:
-                    if load_source(self.vault_path, path).content_hash == cited_hash:
-                        continue
-                    issue = f"Source changed since the article was written: {path}"
-                except SourceError as exc:
-                    issue = f"Unusable source: {exc}"
-                issues.append({"path": article.path, "issue": issue})
 
         return issues

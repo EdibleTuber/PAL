@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING
 from agent_core.tools.base import Tool
 from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
 from agent_core.tools._shell_helpers import format_not_found_with_suggestions
-from pal.articles import NOTES_DIR, articles_citing
 from pal.sources import in_sources
+from pal.wiki import NOTES_DIR
 
 if TYPE_CHECKING:
     from agent_core.agent import HandlerContext
@@ -61,7 +61,7 @@ def _is_system_path(path: str) -> bool:
 
 
 def _source_error(vault: Path, path: str) -> str | None:
-    """Articles cite sources by line, so no tool may change one."""
+    """Answers and notes cite sources by line, so no tool may change one."""
     if not in_sources(vault, path):
         return None
     return json.dumps({
@@ -146,7 +146,6 @@ class EditFile(Tool):
                 "reason": "write operations are not available (no wiki manager).",
             })
 
-        # Every field stays: an article's `sources` is what it is updated from.
         meta, _ = wiki.read_article(path)
         meta.setdefault("title", Path(path).stem)
         meta["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -167,10 +166,8 @@ class CreateFile(Tool):
 
     name = "create_file"
     description = (
-        "Create a new note under notes/. Articles are written only by "
-        "write_article or consolidate, from sources, never by create_file. If the "
-        "user asks for a new article, use write_article on saved sources, or "
-        "propose research if there are none."
+        "Create a new note under notes/, when the user asks for one. Web pages "
+        "are saved under sources/ by research, never by create_file."
     )
     parameters = {
         "type": "object",
@@ -184,7 +181,7 @@ class CreateFile(Tool):
             },
             "title": {
                 "type": "string",
-                "description": "Article title for frontmatter.",
+                "description": "Title for frontmatter.",
             },
             "content": {
                 "type": "string",
@@ -248,8 +245,7 @@ class CreateFile(Tool):
                 "status": "error",
                 "path": path,
                 "reason": (
-                    f"create_file only writes .md files under notes/ (got: {path}). "
-                    "Use write_article for articles."
+                    f"create_file only writes .md files under notes/ (got: {path})."
                 ),
             })
 
@@ -265,13 +261,12 @@ class CreateFile(Tool):
 # ---------------------------------------------------------------------------
 
 class MoveFile(Tool):
-    """Move a single vault article from src to dst via Reorganizer. Triggers reindex on success."""
+    """Move a single vault file from src to dst via Reorganizer. Triggers reindex on success."""
 
     name = "move_file"
     description = (
-        "Move a single vault article from src to dst. Use for quick "
-        "re-categorization (for example, moving a mis-categorized "
-        "article from Security/ to IoT/). For batch moves or merges, "
+        "Move a single vault file from src to dst (for example, a note "
+        "into notes/projects/). For several moves at once, "
         "use propose_reorg instead. Triggers reindex. Rejects paths "
         "inside sources/ or underscore-prefixed system directories."
     )
@@ -281,14 +276,14 @@ class MoveFile(Tool):
             "src": {
                 "type": "string",
                 "description": (
-                    "Vault-relative path to existing file (e.g. 'Security/foo.md'). "
+                    "Vault-relative path to existing file (e.g. 'notes/foo.md'). "
                     "Call search_vault first if the exact path is uncertain."
                 ),
             },
             "dst": {
                 "type": "string",
                 "description": (
-                    "Vault-relative destination path (e.g. 'IoT/foo.md'). Must not exist."
+                    "Vault-relative destination path (e.g. 'notes/projects/foo.md'). Must not exist."
                 ),
             },
         },
@@ -367,7 +362,7 @@ class DeleteFile(Tool):
             "path": {
                 "type": "string",
                 "description": (
-                    "Vault-relative path to existing file (e.g. 'Hardware/old-article.md'). "
+                    "Vault-relative path to existing file (e.g. 'notes/old-note.md'). "
                     "Call search_vault first if the exact path is uncertain."
                 ),
             },
@@ -407,15 +402,6 @@ class DeleteFile(Tool):
                 "status": "error",
                 "path": path,
                 "reason": "write operations are not available (no wiki manager).",
-            })
-
-        rel = str(resolved.relative_to(vault))
-        citing = articles_citing(vault, rel)
-        if citing:
-            return json.dumps({
-                "status": "error",
-                "path": path,
-                "reason": f"articles cite this source: {', '.join(citing)}",
             })
 
         try:

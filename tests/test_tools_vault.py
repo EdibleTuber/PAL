@@ -257,7 +257,7 @@ async def test_move_file_move_single_raises_value_error(tmp_path):
 # --- MoveFile containment (X1): real Reorganizer, assert where files end up ---
 
 def _real_reorganizer(vault: Path) -> Reorganizer:
-    return Reorganizer(vault_path=vault, wiki=None, articles=None, retrieval=None)
+    return Reorganizer(vault_path=vault, wiki=None, retrieval=None)
 
 
 def _make_vault(tmp_path: Path, file_rel: str) -> Path:

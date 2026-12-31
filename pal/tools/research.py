@@ -33,7 +33,7 @@ _READ_FIRST_INSTRUCTION = (
 )
 
 _READING_TOOLS = frozenset(
-    {"cat", "grep", "search_vault", "read_lines", "head", "tail", "write_article"})
+    {"cat", "grep", "search_vault", "read_lines", "head", "tail"})
 
 
 def note_tool_use(tool_name: str, ctx) -> None:
@@ -104,12 +104,10 @@ def _format_research_report(report) -> str:
             if source.path:
                 if len(source.files) > 1:
                     lines.append(
-                        f"    saved by chapter ({_SAVED[source.saved]}); write from the chapters that fit:")
+                        f"    saved by chapter ({_SAVED[source.saved]}); read the chapters that fit:")
                     lines += [f"      source: {f}" for f in source.files]
                 else:
                     lines.append(f"    source: {source.path} ({_SAVED[source.saved]})")
-            for path in source.outdated_articles:
-                lines.append(f"    this page changed; rewrite the article citing it: {path}")
             if source.error:
                 lines.append(f"    error: {source.error}")
         if not result.indexed:

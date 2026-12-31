@@ -11,7 +11,7 @@ from pal.protocol import (
 def test_batch_fallback_proposal_round_trips():
     proposal = BatchFallbackProposal(
         proposal_id="abc123",
-        caller="categorizer",
+        caller="llm_toc",
         context="categorizing compile for raw/summaries/X.md",
         original_request={"messages": [{"role": "user", "content": "hi"}], "reasoning": "off"},
     )
@@ -19,7 +19,7 @@ def test_batch_fallback_proposal_round_trips():
     restored = decode_message(wire)
     assert isinstance(restored, BatchFallbackProposal)
     assert restored.proposal_id == "abc123"
-    assert restored.caller == "categorizer"
+    assert restored.caller == "llm_toc"
     assert restored.context == "categorizing compile for raw/summaries/X.md"
     assert restored.original_request["reasoning"] == "off"
 
@@ -42,14 +42,14 @@ def test_approval_registry_accepts_batch_fallback_kind():
     pid = reg.create_proposal(
         kind="batch_fallback",
         rationale="batch backend unavailable",
-        caller="categorizer",
+        caller="llm_toc",
         context="categorizing raw/summaries/X.md",
     )
     reg.approve(pid, state="main")
     proposal = reg.get(pid)
     assert proposal.status == "approved"
     assert proposal.approval_choice == "main"
-    assert proposal.caller == "categorizer"
+    assert proposal.caller == "llm_toc"
     assert proposal.context == "categorizing raw/summaries/X.md"
 
 
@@ -74,7 +74,7 @@ def test_approval_registry_batch_fallback_skip_declines():
     pid = reg.create_proposal(
         kind="batch_fallback",
         rationale="batch backend unavailable",
-        caller="categorizer",
+        caller="llm_toc",
         context="x",
     )
     reg.decline(pid)

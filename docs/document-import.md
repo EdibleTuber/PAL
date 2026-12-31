@@ -15,7 +15,6 @@ PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV, and plain markdown.
    - For PDFs: detects chapter boundaries using a three-tier fallback (embedded TOC → typography → LLM-based TOC detection)
    - Saves the full text of each chapter or section under `sources/<document>/`, where it is searchable
    - Moves the original file to `_inbox/done/`
-4. To get an article, ask PAL to write one from the imported sources.
 
 ## Chapter Detection (PDFs)
 
@@ -29,7 +28,7 @@ Tier 3 is the rare case — most well-structured PDFs never need it.
 
 ## Output
 
-Each chapter becomes one file in `sources/<document>/`. Articles can cite it like any other source (see [article-format.md](article-format.md)).
+Each chapter becomes one file in `sources/<document>/`.
 
 ## PDFs found by research
 

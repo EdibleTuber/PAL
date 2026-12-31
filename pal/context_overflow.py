@@ -14,5 +14,5 @@ def overflow_message(config: PALConfig) -> str:
         "This is too large for my context window "
         f"({config.context_window_tokens:,} tokens), even without the older messages. "
         "Try a shorter message, or ask for less at once "
-        "(for example, one article instead of several)."
+        "(for example, one topic instead of several)."
     )

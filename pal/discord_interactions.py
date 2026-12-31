@@ -20,25 +20,21 @@ from pal.protocol import (
     BatchFallbackApprovalMessage,
     BatchFallbackProposal,
     CompileProposalMessage,
-    ConsolidateProposalMessage,
     LearningCandidateProposalMessage,
     PromoteProposalMessage,
-    PromoteSynthesisProposalMessage,
     ResearchApprovalResponseMessage,
     ResearchProposalMessage,
     ReorgProposalMessage,
     UrlFixProposalMessage,
 )
 
-ProposalKind = Literal["research", "compile", "reorg", "consolidate", "promote", "promote_synthesis", "learning_candidate", "url_fix"]
+ProposalKind = Literal["research", "compile", "reorg", "promote", "learning_candidate", "url_fix"]
 
 _PROPOSAL_MESSAGES = (
     BatchFallbackProposal,
     CompileProposalMessage,
-    ConsolidateProposalMessage,
     LearningCandidateProposalMessage,
     PromoteProposalMessage,
-    PromoteSynthesisProposalMessage,
     ResearchProposalMessage,
     ReorgProposalMessage,
     UrlFixProposalMessage,
@@ -248,59 +244,6 @@ def build_reorg_proposal_embed(
     return embed, view
 
 
-def build_consolidate_proposal_embed(
-    msg: ConsolidateProposalMessage,
-) -> tuple[discord.Embed, discord.ui.View]:
-    """Pure builder: returns the embed and a View with three buttons."""
-    embed = discord.Embed(
-        title="PAL proposes consolidate",
-        color=discord.Color.blurple(),
-    )
-    total = len(msg.source_paths)
-    cap = _DISCORD_FIELD_VALUE_LIMIT - _FIELD_BUDGET_HEADROOM
-    fitted: list[str] = []
-    chars = 0
-    for path in msg.source_paths:
-        add = len(path) + (1 if fitted else 0)
-        if chars + add > cap:
-            break
-        fitted.append(path)
-        chars += add
-    dropped = total - len(fitted)
-    paths_text = "\n".join(fitted)
-    if dropped > 0:
-        paths_text += f"\n+{dropped} more"
-    embed.add_field(
-        name=f"Sources ({total})",
-        value=paths_text if paths_text else "(empty)",
-        inline=False,
-    )
-    embed.add_field(name="Target", value=msg.target_path, inline=False)
-    embed.add_field(name="Title", value=msg.target_title, inline=False)
-    embed.add_field(name="Rationale", value=msg.rationale, inline=False)
-
-    view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(
-        style=discord.ButtonStyle.success,
-        label="Approve",
-        emoji="✅",
-        custom_id=f"consolidate:approve:{msg.proposal_id}",
-    ))
-    view.add_item(discord.ui.Button(
-        style=discord.ButtonStyle.danger,
-        label="Decline",
-        emoji="❌",
-        custom_id=f"consolidate:decline:{msg.proposal_id}",
-    ))
-    view.add_item(discord.ui.Button(
-        style=discord.ButtonStyle.secondary,
-        label="Edit",
-        emoji="✏️",
-        custom_id=f"consolidate:edit:{msg.proposal_id}",
-    ))
-    return embed, view
-
-
 def build_url_fix_proposal_embed(
     msg: UrlFixProposalMessage,
 ) -> tuple[discord.Embed, discord.ui.View]:
@@ -366,39 +309,6 @@ def build_promote_proposal_embed(
         label="Decline",
         emoji="❌",
         custom_id=f"promote:decline:{msg.proposal_id}",
-    ))
-    return embed, view
-
-
-def build_promote_synthesis_proposal_embed(
-    msg: PromoteSynthesisProposalMessage,
-) -> tuple[discord.Embed, discord.ui.View]:
-    """Pure builder: embed for chat-derived synthesis promotion. Two buttons (no Edit)."""
-    embed = discord.Embed(
-        title="PAL proposes promoting a chat-derived synthesis",
-        color=discord.Color.gold(),
-    )
-    embed.add_field(name="Title", value=msg.title, inline=False)
-    embed.add_field(name="Rationale", value=msg.rationale, inline=False)
-    embed.add_field(name="Note path", value=f"`{msg.note_path}`", inline=False)
-    cap = _DISCORD_FIELD_VALUE_LIMIT - _FIELD_BUDGET_HEADROOM
-    preview = msg.note_body_preview if len(msg.note_body_preview) <= cap else (
-        msg.note_body_preview[: cap - 3] + "..."
-    )
-    embed.add_field(name="Preview", value=preview, inline=False)
-
-    view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(
-        style=discord.ButtonStyle.success,
-        label="Approve",
-        emoji="✅",
-        custom_id=f"promote_synthesis:approve:{msg.proposal_id}",
-    ))
-    view.add_item(discord.ui.Button(
-        style=discord.ButtonStyle.danger,
-        label="Decline",
-        emoji="❌",
-        custom_id=f"promote_synthesis:decline:{msg.proposal_id}",
     ))
     return embed, view
 
@@ -697,14 +607,10 @@ class DiscordStreamProcessor:
                 await self._handle_compile_proposal(msg)
             elif isinstance(msg, ReorgProposalMessage):
                 await self._handle_reorg_proposal(msg)
-            elif isinstance(msg, ConsolidateProposalMessage):
-                await self._handle_consolidate_proposal(msg)
             elif isinstance(msg, UrlFixProposalMessage):
                 await self._handle_url_fix_proposal(msg)
             elif isinstance(msg, PromoteProposalMessage):
                 await self._handle_promote_proposal(msg)
-            elif isinstance(msg, PromoteSynthesisProposalMessage):
-                await self._handle_promote_synthesis_proposal(msg)
             elif isinstance(msg, LearningCandidateProposalMessage):
                 await self._handle_learning_candidate_proposal(msg)
             elif isinstance(msg, BatchFallbackProposal):
@@ -748,14 +654,6 @@ class DiscordStreamProcessor:
                                   rationale=msg.rationale,
                                   ctx_extras={"operations": [dict(op) for op in msg.operations]})
 
-    async def _handle_consolidate_proposal(self, msg: ConsolidateProposalMessage) -> None:
-        embed, view = build_consolidate_proposal_embed(msg)
-        await self._post_proposal(embed, view, msg.proposal_id, "consolidate",
-                                  rationale=msg.rationale,
-                                  ctx_kwargs={"summary_paths": list(msg.source_paths)},
-                                  ctx_extras={"target_path": msg.target_path,
-                                              "target_title": msg.target_title})
-
     async def _handle_url_fix_proposal(self, msg: UrlFixProposalMessage) -> None:
         embed, view = build_url_fix_proposal_embed(msg)
         await self._post_proposal(embed, view, msg.proposal_id, "url_fix",
@@ -772,14 +670,6 @@ class DiscordStreamProcessor:
                                   rationale=msg.rationale,
                                   ctx_extras={"slug": msg.slug, "title": msg.title,
                                               "body": msg.body})
-
-    async def _handle_promote_synthesis_proposal(self, msg: PromoteSynthesisProposalMessage) -> None:
-        embed, view = build_promote_synthesis_proposal_embed(msg)
-        await self._post_proposal(embed, view, msg.proposal_id, "promote_synthesis",
-                                  rationale=msg.rationale,
-                                  ctx_extras={"title": msg.title,
-                                              "note_path": msg.note_path,
-                                              "note_body_preview": msg.note_body_preview})
 
     async def _handle_learning_candidate_proposal(self, msg: LearningCandidateProposalMessage) -> None:
         embed, view = build_learning_candidate_embed(msg)
@@ -886,9 +776,6 @@ class DiscordStreamProcessor:
         if ctx.kind == "reorg":
             ops = getattr(ctx, "operations", [])
             return f"reorg: {len(ops)} operations"
-        if ctx.kind == "consolidate":
-            target = getattr(ctx, "target_path", "?")
-            return f"consolidate: {len(ctx.summary_paths)} sources -> {target}"
         return f"compile: {len(ctx.summary_paths)} summaries"
 
 
@@ -901,7 +788,7 @@ def parse_button_custom_id(
     if len(parts) != 3:
         return None
     kind, action, proposal_id = parts
-    if kind not in ("research", "compile", "reorg", "consolidate", "promote", "promote_synthesis", "learning_candidate", "url_fix"):
+    if kind not in ("research", "compile", "reorg", "promote", "learning_candidate", "url_fix"):
         return None
     if action not in ("approve", "decline", "edit"):
         return None
@@ -916,7 +803,7 @@ def parse_modal_custom_id(cid: str) -> Optional[tuple[ProposalKind, str]]:
     if len(parts) != 2:
         return None
     kind, proposal_id = parts
-    if kind not in ("research", "compile", "reorg", "consolidate", "promote", "promote_synthesis", "learning_candidate", "url_fix"):
+    if kind not in ("research", "compile", "reorg", "promote", "learning_candidate", "url_fix"):
         return None
     if not proposal_id:
         return None

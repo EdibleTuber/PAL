@@ -20,7 +20,7 @@ Containment is enforced per entry point. Every check resolves the requested path
 - The five vault write tools (`edit_file`, `create_file`, `move_file`, `delete_file`, `replace_in_file`) resolve every target with `_resolve_safe` (`pal/tools/vault.py:46`).
 - Single moves are checked in `Reorganizer.move_single`, which raises `ValueError` for an escaping `src` or `dst` (`pal/reorg.py:44-46`). Batch reorgs are checked in `Reorganizer.validate_operations` (`pal/reorg.py:87-104`), which the tool layer runs both at propose time (`pal/tools/reorg.py:90`) and again immediately before execution (`pal/tools/reorg.py:293`), behind the approval gate (`pal/tools/reorg.py:275-287`) — so an escaping op is rejected before the user is ever asked to approve it, and re-checked in case the vault changed since the proposal.
 - The `/import` slash command rejects `..` components and leading `/` on the raw string, then re-checks the resolved path against the vault root (`pal/commands/domain.py:72,82`).
-- `WikiManager` resolves every article path it reads or writes through `_resolve_safe` (`pal/wiki.py:21`); the vault write tools and the consolidator write articles through it, so article writes are resolved before they touch the filesystem.
+- `WikiManager` resolves every note path it reads or writes through `_resolve_safe` (`pal/wiki.py:21`); `create_file` writes notes through it, so they are resolved before they touch the filesystem.
 
 System directories (underscore-prefixed like `_wisdom/`, `_profile/`, `_channels/`) are blocked from the write tools by `_is_system_path` (`pal/tools/vault.py:54`); reorg ops reject them — plus `raw/` — on both `src` and `dst` (`pal/reorg.py:42`, `:99`).
 

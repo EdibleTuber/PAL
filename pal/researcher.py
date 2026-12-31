@@ -16,7 +16,6 @@ from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from agent_core.utils.fetcher import FetchError
-from pal.articles import articles_citing
 from pal.research_plan import Question, plan
 from pal.source_picker import fetchable_url, full_text_urls, pick_sources
 from pal.sources import in_vault, save_chapters, save_source
@@ -55,9 +54,7 @@ class SourceResult:
     path: str = ""  # vault-relative, once saved; a folder if saved by chapter
     files: list[str] = field(default_factory=list)  # the source files
     changed: list[str] = field(default_factory=list)  # those to index
-    stale: list[str] = field(default_factory=list)  # their old text may be cited
     saved: str = ""  # "new" | "updated" | "unchanged"
-    outdated_articles: list[str] = field(default_factory=list)  # cite the old text
     status: str = "ok"
     error: Optional[str] = None
 
@@ -223,7 +220,7 @@ class Researcher:
         self._progress(f"Saved: {_short_url(url)}")
         return SourceResult(
             url=url, title=title, path=saved.path, saved=saved.status,
-            files=list(saved.files), changed=list(saved.changed), stale=list(saved.stale),
+            files=list(saved.files), changed=list(saved.changed),
         )
 
     async def _research_one(self, topic: str, depth: int, verbose: bool) -> ResearchResult:
@@ -280,10 +277,6 @@ class Researcher:
         self._progress(f"Fetching {len(picked)} pages for: {topic}")
         # _fetch_and_save never raises, so a bad page costs one page.
         sources = await asyncio.gather(*(self._fetch_and_save(h.url, topic) for h in picked))
-        for source in sources:
-            # Their citations point at lines that may have moved.
-            source.outdated_articles = sorted(
-                {a for f in source.stale for a in articles_citing(self.vault_path, f)})
         result.sources += sources
         return [s for s in sources if s.status == "ok"]
 

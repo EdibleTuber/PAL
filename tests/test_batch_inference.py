@@ -114,18 +114,18 @@ async def test_batch_client_raises_batch_unavailable_on_read_error(monkeypatch):
     await client.close()
 
 
-def test_daemon_categorizer_uses_main_when_batch_disabled(tmp_path):
+def test_daemon_researcher_uses_main_when_batch_disabled(tmp_path):
     cfg = Config(
         socket_path=tmp_path / "pal.sock",
         vault_path=tmp_path / "vault",
         batch_enabled=False,
     )
     agent = make_pal_agent(cfg)
-    assert agent.categorizer.inference is agent.inference
+    assert agent.researcher.inference is agent.inference
     assert agent.batch_inference is None
 
 
-def test_daemon_categorizer_uses_batch_when_enabled(tmp_path):
+def test_daemon_researcher_uses_batch_when_enabled(tmp_path):
     cfg = Config(
         socket_path=tmp_path / "pal.sock",
         vault_path=tmp_path / "vault",
@@ -133,4 +133,4 @@ def test_daemon_categorizer_uses_batch_when_enabled(tmp_path):
     )
     agent = make_pal_agent(cfg)
     assert agent.batch_inference is not None
-    assert agent.categorizer.inference is agent.batch_inference
+    assert agent.researcher.inference is agent.batch_inference

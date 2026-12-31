@@ -2,13 +2,11 @@
 
 ## Ingestion Pipeline
 
-Content enters the vault as notes, researched web pages, or imported documents. Articles are written from saved sources in a separate step. Every path ends with a git commit and a reindex of the changed files.
+Content enters the vault as notes, researched web pages, or imported documents. Every path ends with a git commit and a reindex of the changed files.
 
 ```
 Notes
   User asks for a note --> create_file --> notes/{name}.md
-  To file one as an article: propose_promote_synthesis --> [Approve / Decline]
-    --> ArticleStore.promote_note() --> articles/{topic}/{slug}.md, marked as from a chat
 
 
 Web research
@@ -33,39 +31,12 @@ Web research
     |
     v
   Index, then report: what was looked for, what was saved or already there,
-  what could not be read, and any article that cites the old text of a page
-  that has changed. If search is down, the turn stops there.
+  what could not be read. If search is down, the turn stops there.
     |
     v
   PAL reads the sources and decides whether anything that matters is missing.
   If so, it proposes research on that. It cannot propose again before reading.
-
-
-Writing an article
-  write_article(topic, source_paths)
-    |
-    v
-  ArticleStore looks for an article that covers the topic
-    |                      (shared words or sources, then the model confirms)
-    v
-  ArticleWriter reads every source in full, cites lines, checks each citation,
-  and has the claims checked against the cited text in a second model call
-    |
-    +-- no article yet: Categorizer picks articles/{topic}/
-    +-- found: rewritten from its old sources plus the new ones
-    |
-    v
-  _index.md rebuilt --> git commit --> reindex
-
-  propose_reorg (merge) rewrites one article from the sources of two.
-  propose_consolidate writes a new article from the sources of several.
-
-
-Document import (/import, file in _inbox/)
-  PDF: chapters detected, one file each; other formats: split at headings
-    |
-    v
-  sources/{document}/NN-{section}.md; the original moves to _inbox/done/
+  Otherwise it answers from the sources, citing file and lines.
 ```
 
 The inference server owns the search index. It re-embeds the files PAL names after a change, and checks the whole collection at startup.
@@ -129,7 +100,7 @@ Agent decides which tool to call
 
 ```
 ~/vault/
-  _index.md              Auto-maintained article index (WikiManager.rebuild_index)
+  _index.md              Auto-maintained list of notes (WikiManager.rebuild_index)
   _profile/              User profile -- injected into every system prompt
     {username}.md
   _wisdom/               Promoted learnings -- injected into every system prompt
@@ -141,7 +112,6 @@ Agent decides which tool to call
     allowlist.md         Domain allowlist for web fetches (research_topic)
   _inbox/                Files waiting for /import; originals end up in done/
   sources/               Full text of web pages and imported documents, never edited
-  articles/{topic}/      Articles written from sources
   notes/                 The user's notes
 ```
 
