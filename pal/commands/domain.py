@@ -40,12 +40,12 @@ class Import(Command):
     requires = ("config", "wiki", "converter", "batch_inference", "approval_registry")
 
     async def run(self, raw_args: str, ctx) -> AsyncIterator:
-        import fitz  # pymupdf
         from agent_core.utils.chunker import chunk_markdown
         from agent_core.utils.converter import ConversionError
         from datetime import datetime, timezone
 
-        from pal.pdf_structure import detect_chapters, extract_chapters, slugify
+        from pal.pdf import PdfError, read_chapters, read_outline
+        from pal.pdf_structure import chapter_filename, detect_chapters, slugify
         from pal.protocol import BatchFallbackProposal
         from pal.sources import SOURCES_DIR, write_source_file
         from agent_core.protocol import encode_message
@@ -118,27 +118,13 @@ class Import(Command):
             # PDF path: pymupdf4llm + structural detection.
             progress = ToolProgressMessage(
                 tool="import",
-                arguments={"status": f"Converting {full_path.name} (pymupdf4llm)..."},
+                arguments={"status": f"Reading {full_path.name}, detecting chapters..."},
             )
             writer.write(encode_message(progress))
             await writer.drain()
 
             try:
-                loop = asyncio.get_running_loop()
-                doc = await loop.run_in_executor(None, fitz.open, str(full_path))
-            except Exception as exc:
-                yield ErrorMessage(error=f"PDF open failed: {exc}")
-                return
-
-            try:
-                total_pages = len(doc)
-
-                progress = ToolProgressMessage(
-                    tool="import",
-                    arguments={"status": "Detecting chapters..."},
-                )
-                writer.write(encode_message(progress))
-                await writer.drain()
+                outline = await read_outline(full_path)
 
                 from agent_core.inference import BatchUnavailableError
                 from pal.pdf_structure import DetectionResult
@@ -149,7 +135,7 @@ class Import(Command):
                     else ctx.agent.inference
                 )
                 try:
-                    detection = await detect_chapters(doc, inference=effective_inference)
+                    detection = await detect_chapters(outline, inference=effective_inference)
                 except BatchUnavailableError:
                     if approval_registry is None:
                         # No approval deps wired; fall through to single-file.
@@ -187,7 +173,7 @@ class Import(Command):
                         elif proposal.approval_choice == "retry":
                             try:
                                 detection = await detect_chapters(
-                                    doc, inference=ctx.agent.batch_inference,
+                                    outline, inference=ctx.agent.batch_inference,
                                 )
                             except BatchUnavailableError:
                                 detection = DetectionResult(
@@ -196,7 +182,7 @@ class Import(Command):
                         elif proposal.approval_choice == "main":
                             try:
                                 detection = await detect_chapters(
-                                    doc, inference=ctx.agent.inference,
+                                    outline, inference=ctx.agent.inference,
                                 )
                             except Exception:
                                 # Match the retry branch: any failure on the
@@ -213,65 +199,35 @@ class Import(Command):
                             detection = DetectionResult(method="single-file", boundaries=[])
                 detection_method = detection.method
 
-                if detection.method == "single-file":
-                    progress = ToolProgressMessage(
-                        tool="import",
-                        arguments={"status": "No chapters detected; writing single file..."},
-                    )
-                    writer.write(encode_message(progress))
-                    await writer.drain()
+                progress = ToolProgressMessage(
+                    tool="import",
+                    arguments={"status": (
+                        f"Converting {outline.pages} pages, "
+                        f"{len(detection.boundaries) or 'no'} chapters detected..."
+                    )},
+                )
+                writer.write(encode_message(progress))
+                await writer.drain()
+                chapters = await read_chapters(
+                    full_path, detection.boundaries, outline.pages,
+                )
+            except PdfError as exc:
+                yield ErrorMessage(error=f"PDF import failed: {exc}")
+                return
 
-                    full_markdown = await loop.run_in_executor(
-                        None,
-                        lambda: __import__("pymupdf4llm").to_markdown(str(full_path)),
-                    )
-                    article_path_rel = f"sources/{doc_slug}/full.md"
-                    article_full = target_dir / "full.md"
-                    meta = {
-                        "title": full_path.stem,
-                        "source_file": file_path,
-                        "source_type": "pdf",
-                        "section_number": 1,
-                        "detection_method": detection_method,
-                        "imported": now,
-                    }
-                    write_source_file(article_full, meta, full_markdown)
-                    saved_articles.append(article_path_rel)
-                else:
-                    chapters = await loop.run_in_executor(
-                        None,
-                        extract_chapters,
-                        str(full_path),
-                        detection.boundaries,
-                        total_pages,
-                    )
-                    for i, ch in enumerate(chapters, start=1):
-                        progress = ToolProgressMessage(
-                            tool="import",
-                            arguments={
-                                "status": f"Writing chapter {i} of {len(chapters)}: {ch.title}",
-                            },
-                        )
-                        writer.write(encode_message(progress))
-                        await writer.drain()
-
-                        section_slug = slugify(ch.title)
-                        filename = f"{i:02d}-{section_slug}.md"
-                        article_path_rel = f"sources/{doc_slug}/{filename}"
-                        article_full = target_dir / filename
-                        meta = {
-                            "title": ch.title,
-                            "source_file": file_path,
-                            "source_type": "pdf",
-                            "section_number": i,
-                            "section_range": f"p.{ch.start_page + 1}-p.{ch.end_page + 1}",
-                            "detection_method": detection_method,
-                            "imported": now,
-                        }
-                        write_source_file(article_full, meta, ch.markdown)
-                        saved_articles.append(article_path_rel)
-            finally:
-                doc.close()
+            for i, ch in enumerate(chapters, start=1):
+                filename = chapter_filename(i, ch.title) if detection.boundaries else "full.md"
+                meta = {
+                    "title": ch.title or full_path.stem,
+                    "source_file": file_path,
+                    "source_type": "pdf",
+                    "section_number": i,
+                    "section_range": ch.page_range,
+                    "detection_method": detection_method,
+                    "imported": now,
+                }
+                write_source_file(target_dir / filename, meta, ch.markdown)
+                saved_articles.append(f"sources/{doc_slug}/{filename}")
         else:
             # Non-PDF path: existing MarkItDown + chunk_markdown flow, re-homed to sources/.
             progress = ToolProgressMessage(

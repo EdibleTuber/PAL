@@ -12,8 +12,7 @@ from pal.pdf_structure import (
     detect_from_toc,
     detect_from_typography,
 )
-from pal.pdf_structure import DetectionResult, detect_chapters
-from pal.pdf_structure import Chapter, compute_chapter_ranges, extract_chapters
+from pal.pdf_structure import detect_chapters, plan_chapters, read_outline
 from pal.pdf_structure import slugify
 
 
@@ -411,7 +410,7 @@ async def test_detect_from_llm_toc_parses_page_numbers():
                 ]),
             )
 
-    boundaries = await detect_from_llm_toc(doc, FakeInference())
+    boundaries = await detect_from_llm_toc(read_outline(doc), FakeInference())
     assert boundaries is not None
     assert len(boundaries) == 2
     assert boundaries[0].title == "Chapter One"
@@ -429,7 +428,7 @@ async def test_detect_from_llm_toc_returns_none_on_empty_response():
         async def complete(self, messages, **kwargs):
             return CompletionResult(type="text", content="[]")
 
-    assert await detect_from_llm_toc(doc, FakeInference()) is None
+    assert await detect_from_llm_toc(read_outline(doc), FakeInference()) is None
 
 
 @pytest.mark.asyncio
@@ -441,7 +440,7 @@ async def test_detect_from_llm_toc_returns_none_on_malformed_json():
         async def complete(self, messages, **kwargs):
             return CompletionResult(type="text", content="not json at all")
 
-    assert await detect_from_llm_toc(doc, FakeInference()) is None
+    assert await detect_from_llm_toc(read_outline(doc), FakeInference()) is None
 
 
 @pytest.mark.asyncio
@@ -464,7 +463,7 @@ async def test_detect_from_llm_toc_coerces_page_types():
                 ]),
             )
 
-    boundaries = await detect_from_llm_toc(doc, FakeInference())
+    boundaries = await detect_from_llm_toc(read_outline(doc), FakeInference())
     assert boundaries is not None
     assert len(boundaries) == 2
     assert boundaries[0].title == "Chapter One"
@@ -489,7 +488,7 @@ async def test_detect_from_llm_toc_rejects_bool_page():
                 ]),
             )
 
-    assert await detect_from_llm_toc(doc, FakeInference()) is None
+    assert await detect_from_llm_toc(read_outline(doc), FakeInference()) is None
 
 
 @pytest.mark.asyncio
@@ -499,7 +498,7 @@ async def test_detect_chapters_uses_toc_when_available():
         [1, "A", 1], [1, "B", 10], [1, "C", 20],
     ]
     doc.__len__.return_value = 30
-    result = await detect_chapters(doc, inference=None)
+    result = await detect_chapters(read_outline(doc), inference=None)
     assert result.method == "toc"
     assert len(result.boundaries) == 3
 
@@ -512,7 +511,7 @@ async def test_detect_chapters_falls_through_to_typography():
     ]
     doc = _fake_doc(pages)
     doc.get_toc.return_value = []
-    result = await detect_chapters(doc, inference=None)
+    result = await detect_chapters(read_outline(doc), inference=None)
     assert result.method == "typography"
     assert len(result.boundaries) == 2
 
@@ -534,7 +533,7 @@ async def test_detect_chapters_falls_through_to_llm_when_no_typography():
                 ]),
             )
 
-    result = await detect_chapters(doc, inference=FakeInference())
+    result = await detect_chapters(read_outline(doc), inference=FakeInference())
     assert result.method == "llm-toc"
     assert len(result.boundaries) == 2
 
@@ -549,7 +548,7 @@ async def test_detect_chapters_returns_single_file_when_all_tiers_fail():
         async def complete(self, messages, **kwargs):
             return CompletionResult(type="text", content="[]")
 
-    result = await detect_chapters(doc, inference=FakeInference())
+    result = await detect_chapters(read_outline(doc), inference=FakeInference())
     assert result.method == "single-file"
     assert result.boundaries == []
 
@@ -559,93 +558,43 @@ async def test_detect_chapters_skips_llm_when_inference_is_none():
     pages = [_fake_page([(11, "body", 50)])]
     doc = _fake_doc(pages)
     doc.get_toc.return_value = []
-    result = await detect_chapters(doc, inference=None)
+    result = await detect_chapters(read_outline(doc), inference=None)
     assert result.method == "single-file"
 
 
-def test_compute_chapter_ranges_spans_from_boundary_to_next_start():
-    boundaries = [
-        ChapterBoundary(title="A", start_page=0),
-        ChapterBoundary(title="B", start_page=5),
-        ChapterBoundary(title="C", start_page=12),
-    ]
-    ranges = compute_chapter_ranges(boundaries, total_pages=20)
-    assert ranges == [(0, 4), (5, 11), (12, 19)]
+def _plan(starts, pages, **kwargs):
+    boundaries = [ChapterBoundary(title=t, start_page=p) for t, p in starts]
+    return [(c.title, c.start_page, c.end_page) for c in plan_chapters(boundaries, pages, **kwargs)]
 
 
-def test_compute_chapter_ranges_single_chapter_spans_whole_doc():
-    boundaries = [ChapterBoundary(title="Only", start_page=2)]
-    ranges = compute_chapter_ranges(boundaries, total_pages=10)
-    assert ranges == [(2, 9)]
+def test_each_chapter_runs_to_the_next_one():
+    assert _plan([("A", 0), ("B", 5), ("C", 12)], 20) == [("A", 0, 4), ("B", 5, 11), ("C", 12, 19)]
 
 
-def test_extract_chapters_uses_pymupdf4llm_per_range(monkeypatch):
-    calls = []
-
-    def fake_to_markdown(path, pages=None):
-        calls.append((path, tuple(pages)))
-        return f"## content for pages {pages[0]}-{pages[-1]}\n"
-
-    import pal.pdf_structure as ps
-    monkeypatch.setattr(ps, "_pymupdf4llm_to_markdown", fake_to_markdown)
-
-    boundaries = [
-        ChapterBoundary(title="A", start_page=0),
-        ChapterBoundary(title="B", start_page=3),
-    ]
-    chapters = extract_chapters("/fake/path.pdf", boundaries, total_pages=6)
-    assert len(chapters) == 2
-    assert chapters[0].title == "A"
-    assert chapters[0].start_page == 0
-    assert chapters[0].end_page == 2
-    assert "pages 0-2" in chapters[0].markdown
-    assert chapters[1].start_page == 3
-    assert chapters[1].end_page == 5
-    assert "pages 3-5" in chapters[1].markdown
-    assert calls[0] == ("/fake/path.pdf", (0, 1, 2))
-    assert calls[1] == ("/fake/path.pdf", (3, 4, 5))
+def test_pages_before_the_first_chapter_are_kept():
+    """They hold the abstract or summary, and used to be dropped silently."""
+    assert _plan([("A", 2)], 10) == [("Front matter", 0, 1), ("A", 2, 9)]
 
 
-def test_extract_chapters_skips_invalid_ranges(monkeypatch):
-    """Boundaries producing an empty range (e.g. duplicate start_page) or
-    pointing past total_pages should be skipped rather than crashing."""
-    calls = []
-
-    def fake_to_markdown(path, pages=None):
-        calls.append(tuple(pages))
-        return f"## content for pages {pages[0]}-{pages[-1]}\n"
-
-    import pal.pdf_structure as ps
-    monkeypatch.setattr(ps, "_pymupdf4llm_to_markdown", fake_to_markdown)
-
-    # Two boundaries collide on the same page (first has empty range: p.5 to p.4).
-    boundaries = [
-        ChapterBoundary(title="A", start_page=5),
-        ChapterBoundary(title="B", start_page=5),
-        ChapterBoundary(title="C", start_page=8),
-    ]
-    chapters = extract_chapters("/fake/path.pdf", boundaries, total_pages=10)
-    assert len(chapters) == 2  # "A" skipped (empty range), "B" and "C" kept
-    assert chapters[0].title == "B"
-    assert chapters[1].title == "C"
-    assert calls == [(5, 6, 7), (8, 9)]
+def test_no_chapters_is_one_chapter_with_everything():
+    assert _plan([], 7) == [("", 0, 6)]
 
 
-def test_extract_chapters_skips_start_beyond_total(monkeypatch):
-    """A boundary whose start_page is at or beyond total_pages is skipped."""
-    calls = []
+@pytest.mark.parametrize("starts", [
+    [("A", 5), ("B", 5), ("C", 8)],                # two on one page
+    [("C", 8), ("A", 0), ("B", 3)],                # out of order
+    [("A", 0), ("B", 20)], [("A", -3), ("B", 4)],  # not in the document
+])
+@pytest.mark.parametrize("min_pages", [1, 4])
+def test_every_page_is_in_exactly_one_chapter(starts, min_pages):
+    plan = _plan(starts, 10, min_pages=min_pages)
+    assert [p for _, a, b in plan for p in range(a, b + 1)] == list(range(10))
 
-    def fake_to_markdown(path, pages=None):
-        calls.append(tuple(pages))
-        return f"## content\n"
 
-    import pal.pdf_structure as ps
-    monkeypatch.setattr(ps, "_pymupdf4llm_to_markdown", fake_to_markdown)
+def test_a_short_chapter_takes_in_the_next_and_keeps_both_titles():
+    assert _plan([("Intro", 2), ("Method", 3), ("Results", 9)], 30, min_pages=5) == [
+        ("Front matter; Intro; Method", 0, 8), ("Results", 9, 29)]
 
-    boundaries = [
-        ChapterBoundary(title="A", start_page=0),
-        ChapterBoundary(title="B", start_page=20),  # past total_pages
-    ]
-    chapters = extract_chapters("/fake/path.pdf", boundaries, total_pages=10)
-    assert len(chapters) == 1
-    assert chapters[0].title == "A"
+
+def test_chapters_listed_out_of_order_are_put_in_page_order():
+    assert _plan([("C", 8), ("A", 0), ("B", 3)], 10) == [("A", 0, 2), ("B", 3, 7), ("C", 8, 9)]

@@ -7,6 +7,8 @@ import pytest
 from agent_core.utils.fetcher import FetchResult
 from agent_core.websearch import SearchResult
 from pal import researcher
+from pal.page_fetcher import PdfPage
+from pal.pdf_structure import Chapter
 from pal.research_plan import MAX_QUESTIONS, answered, new_queries, plan
 from pal.researcher import MAX_ROUNDS, Researcher
 from pal.tools.research import _format_research_report
@@ -209,6 +211,28 @@ async def test_the_wait_for_the_index_grows_with_the_text_up_to_a_limit(
     w.job = "running"
     (tmp_path / "a.md").write_text("x" * size)
     r = Researcher(None, None, w, tmp_path, w)
-    source = researcher.SourceResult(url="u", title="t", path="a.md", saved="new")
+    source = researcher.SourceResult(url="u", title="t", path="a.md", saved="new", changed=["a.md"])
     assert await r._index([source]) is False
     assert now[0] == pytest.approx(wait, abs=0.3)
+
+
+async def test_a_pdf_saved_by_chapter_counts_once_and_names_every_file(tmp_path):
+    w = _World(tmp_path)
+    indexed = []
+
+    async def fetch(url):
+        w.fetched.append(url)
+        chapters = [Chapter(t, n, n, f"text of {t}") for n, t in enumerate(("Intro", "Attacks"))]
+        return PdfPage(url=url, title="R", text="all", content_hash="", byte_size=1, chapters=chapters)
+
+    async def trigger_reindex(paths):
+        indexed.extend(paths)
+        return {"job_id": "j"}
+
+    w.fetch, w.trigger_reindex = fetch, trigger_reindex
+    report, result = await w.run(depth=1)
+    [source] = result.sources
+    assert report.total_saved == 1 and len(source.files) == 2
+    assert indexed == [str(tmp_path / f) for f in source.files]
+    text = _format_research_report(report)
+    assert all(f"source: {f}" in text for f in source.files)

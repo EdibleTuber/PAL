@@ -33,7 +33,13 @@ Each chapter becomes one file in `sources/<document>/`. Articles can cite it lik
 
 ## PDFs found by research
 
-Research reads PDFs it finds on the web without `/import`. Each is saved as one file in `sources/`, like a web page. The PDF is converted in a separate process with time and memory limits, because it is untrusted. PDFs over the size and page limits in `pal/page_fetcher.py` are skipped with a reason: download those and `/import` them, which splits them into chapters.
+Research reads PDFs it finds on the web without `/import`, using the same code. The differences:
+
+- A short PDF is saved as one file in `sources/`, like a web page. A long one gets a folder with one file per chapter, from its table of contents or font sizes; very short chapters are joined. The model is not asked for chapters.
+- Each file links to the page its chapter starts on.
+- PDFs over the size and page limits in `pal/page_fetcher.py` are skipped with a reason. Download those and `/import` them.
+
+Both read the PDF in a separate process with time and memory limits (`pal/pdf.py`), because a PDF can be broken or hostile. Pages before the first chapter are saved as "Front matter".
 
 ## Limitations
 

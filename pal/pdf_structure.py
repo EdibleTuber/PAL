@@ -1,4 +1,4 @@
-"""PDF chapter detection and per-chapter extraction.
+"""PDF chapter detection.
 
 Three-tier detection with fallback, for replacing MarkItDown's fragile
 heading-on-extracted-markdown chunking with structural cues from the
@@ -11,19 +11,18 @@ Tiers, tried in order, first to produce >= 2 candidate boundaries wins:
      reconstruct a candidate TOC from structural cues.
 
 If all three fail, the caller falls back to single-file output.
+
+Functions that take a `doc` run in the separate process that reads the PDF (see
+pal/pdf.py); PAL itself only sees the Outline.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import Counter
 from typing import Literal
 import json as _json
 import logging
 import re
-
-import pymupdf4llm
-
-from agent_core.inference import BatchUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -258,13 +257,33 @@ def build_llm_sample(doc, head_chars: int = 120) -> str:
     return "\n".join(lines)
 
 
-async def detect_from_llm_toc(doc, inference) -> list[ChapterBoundary] | None:
+@dataclass
+class Outline:
+    """What is known about a PDF before converting it."""
+    pages: int
+    method: str = "single-file"  # "toc" | "typography" | "single-file"
+    boundaries: list[ChapterBoundary] = field(default_factory=list)
+    sample: str = ""  # for tier 3, when tiers 1 and 2 found nothing
+    title: str = ""
+
+
+def read_outline(doc) -> Outline:
+    """Tiers 1 and 2, or else the sample that tier 3 needs."""
+    for method, detect in (("toc", detect_from_toc), ("typography", detect_from_typography)):
+        boundaries = detect(doc)
+        if boundaries is not None:
+            return Outline(len(doc), method, boundaries)
+    return Outline(len(doc), sample=build_llm_sample(doc))
+
+
+async def detect_from_llm_toc(outline: Outline, inference) -> list[ChapterBoundary] | None:
     """Tier 3: ask the LLM to reconstruct a TOC from a compact per-page sample.
 
     Used only when tiers 1 and 2 both return None. Returns None on empty
     response, malformed JSON, or zero/one candidate.
     """
-    sample = build_llm_sample(doc)
+    from agent_core.inference import BatchUnavailableError  # not in the PDF process
+
     system_prompt = (
         "You are given a page-by-page sample of a PDF. Each line shows a "
         "page number, the font size of the first text block on that page, "
@@ -276,7 +295,7 @@ async def detect_from_llm_toc(doc, inference) -> list[ChapterBoundary] | None:
     )
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": sample},
+        {"role": "user", "content": outline.sample},
     ]
     try:
         result = await inference.complete(messages, reasoning="off")
@@ -332,7 +351,7 @@ async def detect_from_llm_toc(doc, inference) -> list[ChapterBoundary] | None:
             page = int(raw_page)
         except (TypeError, ValueError):
             continue
-        if page < 1 or page > len(doc):
+        if page < 1 or page > outline.pages:
             continue
         boundaries.append(ChapterBoundary(title=title.strip(), start_page=page - 1))
 
@@ -353,33 +372,18 @@ class DetectionResult:
     boundaries: list[ChapterBoundary]
 
 
-async def detect_chapters(doc, inference=None) -> DetectionResult:
-    """Run the three detection tiers in order; return the first hit.
+async def detect_chapters(outline: Outline, inference=None) -> DetectionResult:
+    """The outline's own chapters, or the model's if there are none.
 
-    `inference` is optional; when None, tier 3 is skipped and we fall
-    straight to single-file. This keeps the function testable without
-    an inference client and gives callers a lightweight path when they
-    don't want to spend an LLM call on ingestion.
+    Without `inference`, tier 3 is skipped.
     """
-    toc_result = detect_from_toc(doc)
-    if toc_result is not None:
-        return DetectionResult(method="toc", boundaries=toc_result)
-
-    typo_result = detect_from_typography(doc)
-    if typo_result is not None:
-        return DetectionResult(method="typography", boundaries=typo_result)
-
+    if outline.boundaries:
+        return DetectionResult(method=outline.method, boundaries=outline.boundaries)
     if inference is not None:
-        llm_result = await detect_from_llm_toc(doc, inference)
+        llm_result = await detect_from_llm_toc(outline, inference)
         if llm_result is not None:
             return DetectionResult(method="llm-toc", boundaries=llm_result)
-
     return DetectionResult(method="single-file", boundaries=[])
-
-
-# Indirect so tests can monkeypatch without poking pymupdf4llm directly.
-def _pymupdf4llm_to_markdown(path: str, pages: list[int]) -> str:
-    return pymupdf4llm.to_markdown(path, pages=pages)
 
 
 @dataclass
@@ -387,59 +391,42 @@ class Chapter:
     title: str
     start_page: int  # 0-indexed, inclusive
     end_page: int    # 0-indexed, inclusive
-    markdown: str
+    markdown: str = ""
+
+    @property
+    def page_range(self) -> str:
+        return f"p.{self.start_page + 1}-p.{self.end_page + 1}"
 
 
-def compute_chapter_ranges(
-    boundaries: list[ChapterBoundary], total_pages: int
-) -> list[tuple[int, int]]:
-    """For each boundary, return (start_page, end_page) spanning to the
-    page before the next boundary, or to the last page for the final one.
-    Both ends inclusive, 0-indexed.
-    """
-    ranges: list[tuple[int, int]] = []
-    for i, b in enumerate(boundaries):
-        start = b.start_page
-        if i + 1 < len(boundaries):
-            end = boundaries[i + 1].start_page - 1
-        else:
-            end = total_pages - 1
-        ranges.append((start, end))
-    return ranges
-
-
-def extract_chapters(
-    pdf_path: str,
-    boundaries: list[ChapterBoundary],
-    total_pages: int,
+def plan_chapters(
+    boundaries: list[ChapterBoundary], pages: int, min_pages: int = 1,
 ) -> list[Chapter]:
-    """Extract per-chapter markdown using pymupdf4llm.
+    """Page ranges that cover the whole PDF once, in order.
 
-    Each chapter's markdown covers the page range computed from the
-    boundary list. Boundaries whose computed range is empty (end < start,
-    which happens when two boundaries collide on the same page) or
-    entirely out of bounds (start >= total_pages) are skipped with a
-    warning. Caller is responsible for writing the returned chapters to
-    disk.
+    Pages before the first boundary become their own chapter: they often hold
+    the abstract or summary. Of two boundaries on one page, the later wins. A
+    chapter shorter than `min_pages` takes in the ones after it, titles included.
     """
-    ranges = compute_chapter_ranges(boundaries, total_pages)
-    chapters: list[Chapter] = []
-    for b, (start, end) in zip(boundaries, ranges):
-        if start >= total_pages or end < start:
-            logger.warning(
-                "skipping chapter %r with invalid range p.%d-p.%d (total_pages=%d)",
-                b.title, start, end, total_pages,
-            )
-            continue
-        pages = list(range(start, end + 1))
-        markdown = _pymupdf4llm_to_markdown(pdf_path, pages=pages)
-        chapters.append(Chapter(
-            title=b.title,
-            start_page=start,
-            end_page=end,
-            markdown=markdown,
-        ))
-    return chapters
+    starts: dict[int, str] = {}
+    for b in sorted(boundaries, key=lambda b: b.start_page):
+        if 0 <= b.start_page < pages:
+            starts[b.start_page] = b.title
+    starts = {0: starts.get(0, "Front matter" if starts else ""), **starts}
+    kept: list[tuple[int, list[str]]] = []
+    for start, title in starts.items():
+        if not kept or start - kept[-1][0] >= min_pages:
+            kept.append((start, [title]))
+        else:
+            kept[-1][1].append(title)
+    ends = [start - 1 for start, _ in kept[1:]] + [pages - 1]
+    return [
+        Chapter("; ".join(titles)[:150], start, end)
+        for (start, titles), end in zip(kept, ends)
+    ]
+
+
+def chapter_filename(number: int, title: str) -> str:
+    return f"{number:02d}-{slugify(title)[:80].strip('-')}.md"
 
 
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")

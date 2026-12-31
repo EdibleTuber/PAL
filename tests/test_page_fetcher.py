@@ -9,6 +9,7 @@ import pytest
 
 from agent_core.utils.fetcher import FetchError
 from pal import page_fetcher
+from pal import pdf as pdf_module
 from pal.page_fetcher import PageFetcher
 
 BODY = "Passages are matched by meaning and by exact words, then merged by rank."
@@ -123,32 +124,43 @@ async def test_private_addresses_are_never_asked(web, fetcher):
     assert web.asked == []
 
 
-def _fake_converter(tmp_path, monkeypatch, code):
+def _fake_reader(tmp_path, monkeypatch, convert):
+    """A script that outlines a one-page PDF, then runs `convert`."""
     script = tmp_path / "fake.py"
-    script.write_text(code)
-    monkeypatch.setattr(page_fetcher, "_SCRIPT", script)
+    script.write_text(
+        "import json, os, sys, time\n"
+        "def reply(**r): json.dump(r, open(sys.argv[3], 'w'))\n"
+        "if sys.argv[1] == 'outline':\n"
+        "    reply(pages=1, method='single-file', boundaries=[], sample='', title='T')\n"
+        f"else:\n    {convert}\n")
+    monkeypatch.setattr(pdf_module, "_SCRIPT", script)
 
 
 @pytest.mark.asyncio
-async def test_the_converter_does_not_see_pals_environment(web, fetcher, tmp_path, monkeypatch):
+async def test_the_pdf_process_does_not_see_pals_environment(web, fetcher, tmp_path, monkeypatch):
     monkeypatch.setenv("PAL_MANAGER_TOKEN", "secret-token")
-    _fake_converter(tmp_path, monkeypatch, (
-        "import json, os, sys\n"
-        "json.dump({'title': 'T', 'text': repr(dict(os.environ))}, open(sys.argv[2], 'w'))\n"))
+    _fake_reader(tmp_path, monkeypatch, "reply(texts=[repr(dict(os.environ))])")
     _serve(web, _pdf())
     page = await fetcher.fetch("https://site.example/a.pdf")
     assert "PATH" in page.text and "secret-token" not in page.text
 
 
+@pytest.mark.asyncio
+async def test_output_of_a_crashed_reader_is_not_used(web, fetcher, tmp_path, monkeypatch):
+    _fake_reader(tmp_path, monkeypatch, "reply(texts=['half']); sys.exit(1)")
+    _serve(web, _pdf())
+    with pytest.raises(FetchError, match="could not be read"):
+        await fetcher.fetch("https://site.example/a.pdf")
+
+
 @pytest.mark.parametrize("how", ["timeout", "cancel"])
 @pytest.mark.asyncio
-async def test_a_stuck_converter_is_killed(web, fetcher, tmp_path, monkeypatch, how):
+async def test_a_stuck_reader_is_killed(tmp_path, monkeypatch, how):
     pidfile = tmp_path / "pid"
-    _fake_converter(tmp_path, monkeypatch, (
-        f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(20)\n"))
-    monkeypatch.setattr(page_fetcher, "_CONVERT_SECONDS", 1.5 if how == "timeout" else 15)
-    _serve(web, _pdf())
-    task = asyncio.create_task(fetcher.fetch("https://site.example/a.pdf"))
+    _fake_reader(
+        tmp_path, monkeypatch, f"open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(20)")
+    task = asyncio.create_task(
+        pdf_module._run("convert", tmp_path / "a.pdf", seconds=1.5 if how == "timeout" else 15))
     if how == "cancel":
         while not (pidfile.exists() and pidfile.read_text()):
             await asyncio.sleep(0.05)
@@ -156,17 +168,26 @@ async def test_a_stuck_converter_is_killed(web, fetcher, tmp_path, monkeypatch, 
         with pytest.raises(asyncio.CancelledError):
             await task
     else:
-        with pytest.raises(FetchError, match="longer than"):
+        with pytest.raises(pdf_module.PdfError, match="longer than"):
             await task
     with pytest.raises(ProcessLookupError):
-        os.kill(int(Path(pidfile).read_text()), 0)
+        os.kill(int(pidfile.read_text()), 0)
+
+
+def _report(pages=12) -> bytes:
+    doc = pymupdf.open(stream=_pdf(pages=pages, title="The Report"))
+    doc.set_toc([[1, "Attacks", 3], [1, "Terms", 7], [1, "Defences", 8]])
+    return doc.tobytes()
 
 
 @pytest.mark.asyncio
-async def test_output_of_a_crashed_converter_is_not_used(web, fetcher, tmp_path, monkeypatch):
-    _fake_converter(tmp_path, monkeypatch, (
-        "import json, sys\n"
-        "json.dump({'title': 'T', 'text': 'half'}, open(sys.argv[2], 'w'))\nsys.exit(1)\n"))
-    _serve(web, _pdf())
-    with pytest.raises(FetchError, match="could not be read"):
-        await fetcher.fetch("https://site.example/a.pdf")
+async def test_only_a_long_pdf_is_split_and_no_page_is_lost(web, fetcher, monkeypatch):
+    _serve(web, _report())
+    assert (await fetcher.fetch("https://site.example/r.pdf")).chapters == []
+    monkeypatch.setattr(page_fetcher, "SPLIT_PAGES", 12)
+    page = await fetcher.fetch("https://site.example/r.pdf")
+    assert [(c.title, c.page_range) for c in page.chapters] == [
+        ("Front matter; Attacks", "p.1-p.6"), ("Terms; Defences", "p.7-p.12")]
+    for n in range(12):
+        [chapter] = [c for c in page.chapters if f"Page {n + 1}." in c.markdown]
+        assert chapter.start_page <= n <= chapter.end_page
