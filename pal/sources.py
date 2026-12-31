@@ -1,6 +1,6 @@
 """Sources: the full text of a web page or document part, unchanged, in sources/.
 
-Articles cite sources by path and line, so a source file is only rewritten when
+Answers and notes cite sources by path and line, so a source file is only rewritten when
 the page's text has changed.
 """
 from __future__ import annotations
@@ -46,7 +46,6 @@ class SavedSource:
     status: str  # "new" | "updated" | "unchanged"
     files: tuple[str, ...] = ()    # every file of the document
     changed: tuple[str, ...] = ()  # those that are new or have new text
-    stale: tuple[str, ...] = ()    # old text: rewritten, or gone from the document
 
 
 def canonical_url(url: str) -> str:
@@ -92,7 +91,6 @@ def save_source(
     return SavedSource(
         rel, status, files=(rel,),
         changed=() if status == "unchanged" else (rel,),
-        stale=(rel,) if status == "updated" else (),
     )
 
 
@@ -102,7 +100,7 @@ def save_chapters(
     """Save a long web PDF as a folder with one source per chapter.
 
     If the PDF has changed, files of chapters it no longer has are kept, because
-    articles may cite them.
+    notes may cite them.
     """
     folder = source_path(url).removesuffix(".md")
     before = {
@@ -122,9 +120,9 @@ def save_chapters(
         }
         status[rel] = _save(vault_path / rel, meta, chapter.markdown.strip("\n"))
     changed = tuple(p for p, s in status.items() if s != "unchanged")
-    stale = tuple(sorted(p for p in before if status.get(p) != "unchanged"))
-    overall = "new" if not before else "updated" if changed or stale else "unchanged"
-    return SavedSource(folder, overall, tuple(status), changed, stale)
+    gone = before - set(status)
+    overall = "new" if not before else "updated" if changed or gone else "unchanged"
+    return SavedSource(folder, overall, tuple(status), changed)
 
 
 def _web_meta(title: str, url: str, topic: str) -> dict:

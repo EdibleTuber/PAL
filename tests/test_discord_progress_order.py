@@ -9,7 +9,7 @@ from pal.protocol import BatchFallbackProposal, ResearchProposalMessage
 
 SEARCH = ToolProgressMessage(tool="search_vault", arguments={"query": "qlora"})
 RESEARCH = ResearchProposalMessage(proposal_id="p", topic="t", depth=3, rationale="r")
-FALLBACK = BatchFallbackProposal(proposal_id="b", caller="categorizer", context="c", original_request={})
+FALLBACK = BatchFallbackProposal(proposal_id="b", caller="llm_toc", context="c", original_request={})
 
 
 async def _run(proposal, fail_text=False):

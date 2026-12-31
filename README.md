@@ -4,20 +4,20 @@ A CLI conversational companion that manages an Obsidian wiki vault. PAL acts as 
 
 ## How It Works
 
-PAL runs as a daemon that connects to a local LLM inference server. You interact with it through a terminal REPL. During conversation, PAL can autonomously look up files, search your vault, edit articles, and create new ones, all without you needing to use explicit commands.
+PAL runs as a daemon that connects to a local LLM inference server. You interact with it through a terminal REPL. During conversation, PAL can autonomously look up files, search your vault, and write or edit notes, all without you needing to use explicit commands.
 
 ```
 you> Hey, what's in the vault?
   [listing vault...]
 
-articles/, notes/, sources/
+notes/, sources/
 ...
 
-you> That quantum computing article is a wall of text. Can you restructure it with headings?
-  [reading articles/Physics/quantum.md...]
-  [editing articles/Physics/quantum.md...]
+you> My quantum computing note is a wall of text. Can you restructure it with headings?
+  [reading notes/quantum.md...]
+  [editing notes/quantum.md...]
 
-Done. I've reorganized the article with sections for...
+Done. I've reorganized the note with sections for...
 ```
 
 Every write is git-committed automatically, so you can always review or revert changes.
@@ -100,7 +100,7 @@ you> what's in my vault?
 notes/mitmproxy-cert-pinning.md
 ```
 
-That's it. From here, explore `/help` for commands, or just chat with PAL. Ask it to research a topic, edit a note, or consolidate articles -- it'll use tools as needed and ask for approval before web fetches or wiki writes.
+That's it. From here, explore `/help` for commands, or just chat with PAL. Ask it to research a topic, or edit a note -- it'll use tools as needed and ask for approval before searching the web.
 
 **Discord (optional).** If you want mobile access, set `PAL_DISCORD_TOKEN` and `PAL_DISCORD_ALLOWED_USERS` and run `pal-discord` in a third terminal. Each Discord channel keeps its own conversation and scratchpad — see [Per-Channel Context](#per-channel-context) below.
 
@@ -238,7 +238,7 @@ python -m pal.discord_main
 
 Type naturally. PAL streams responses with live markdown rendering and uses tools to read, search, edit, and write your vault.
 
-Web fetches and most vault writes go through a consent-gated proposal flow. When PAL wants to research a topic or merge articles, it sends an approval prompt; you review and click approve, decline, or edit.
+Web research and batch moves go through a consent-gated proposal flow. When PAL wants to research a topic, it sends an approval prompt; you review and click approve, decline, or edit.
 
 ```
 you> research the topics in notes/queue.md
@@ -252,8 +252,8 @@ you> approve
   ...
   [5 pages saved in sources/]
 
-you> write an article on each topic
-  [write_article ...]
+you> what did you find on the first topic?
+  [searching vault for ...]
 ```
 
 The full set of tools PAL has during a chat turn is in [Chat Tools](#chat-tools) below.
@@ -270,7 +270,7 @@ The full set of tools PAL has during a chat turn is in [Chat Tools](#chat-tools)
 | `/profile [set]` | View or update your profile |
 | `/wisdom` | List, add, or remove wisdom entries |
 | `/lint` | Run a vault health check |
-| `/model [name\|list\|default]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, article writing, background tasks). |
+| `/model [name\|list\|default]` | Show, switch, list, or reset the active model. A change applies to every subsequent inference call (chat, background tasks). |
 | `/think [on\|off\|auto\|show\|hide]` | Control reasoning output for the current session |
 | `/context` | Show context budget: last-turn tokens + component byte sizes |
 | `/status` | Show active model, config default, server, and vault info |
@@ -296,16 +296,13 @@ These are used automatically by the LLM during conversation. You don't invoke th
 |------|-------------|
 | `edit_file` | Rewrite a file's body (preserves frontmatter) |
 | `create_file` | Create a note under `notes/` |
-| `move_file` | Move a single article between directories |
+| `move_file` | Move or rename a single file |
 
-**Articles (all but `write_article` ask for approval):**
+**Batch moves:**
 
 | Tool | Description |
 |------|-------------|
-| `write_article` | Write an article from saved sources, or update the one that covers the topic (no approval step) |
-| `propose_consolidate` | Propose a new article from the sources of 2+ others |
-| `consolidate` | Execute an approved consolidate |
-| `propose_reorg` | Propose move/merge operations across the vault |
+| `propose_reorg` | Propose moving several files; blocks on user approval |
 | `reorg` | Execute an approved reorg batch |
 
 **Web research (consent-gated):**
@@ -337,7 +334,7 @@ These are used automatically by the LLM during conversation. You don't invoke th
 
 Write tools are restricted to non-system directories and every write is git-committed.
 
-Write tools (`write_article`, `consolidate`, `reorg`, `create_file`, `edit_file`, `move_file`) automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
+Write tools (`reorg`, `create_file`, `edit_file`, `move_file`) automatically trigger an incremental reindex on the inference server after success. The tool result includes a `reindex` field with a `job_id` and current status; the new content is typically searchable within a second or two without any further action. For mid-turn cases that require certainty, `wait_for_reindex` polls until the job completes.
 
 #### Research pipeline
 
@@ -353,15 +350,14 @@ flowchart LR
     RT --> SW["search_web (SearxNG)"]
     SW --> FE["fetch URLs<br/>(allowlist + injection sanitization)"]
     FE --> Q[("sources/ — full text")]
-    Q --> CO["write_article → articles/topic/"]
-    CO --> GC["git commit + reindex"]
+    Q --> GC["git commit + reindex"]
 ```
 
 ## Vault Structure
 
 ```
 ~/vault/
-  _index.md            # Auto-maintained article index
+  _index.md            # Auto-maintained list of notes
   _profile/            # User profile (injected into system prompt)
   _wisdom/             # Active wisdom entries (injected into system prompt)
   _learning/           # Extracted learnings from conversations
@@ -369,7 +365,6 @@ flowchart LR
   _channels/           # Per-channel state (<agent>/<channel_id>/: history.jsonl, scratch.md)
   _inbox/              # Files waiting for /import; done/ holds the originals
   sources/             # Full text of fetched pages and imported documents, never edited
-  articles/<topic>/    # Articles written from sources, with citations
   notes/               # Your notes
 ```
 
@@ -415,7 +410,7 @@ The scratchpad is capped at `PAL_SCRATCHPAD_MAX_BYTES` (default 2 KB) to keep it
 
 ## Batch Inference (Phase B)
 
-PAL can route latency-tolerant background workloads (categorize, learning scanner, PDF TOC detection) to a second inference slot, keeping the chat GPU undisturbed.
+PAL can route latency-tolerant background workloads (picking sources, learning scanner, PDF TOC detection) to a second inference slot, keeping the chat GPU undisturbed.
 
 **How it works.** The inference server exposes two slots via one manager endpoint (default in `agent_core/config.py`):
 - `main`: Tesla P40 / CUDA, runs the chat model.
@@ -425,19 +420,13 @@ The manager routes `/v1/chat/completions` to whichever slot has the requested mo
 
 **Enabling.** Set `PAL_BATCH_ENABLED=true` and restart the daemon. With the flag off, PAL behaves identically to pre-Phase-B (everything on main). `PAL_BATCH_MODEL` picks the batch model name; `PAL_BATCH_INFERENCE_URL` overrides the batch manager URL (usually the same as main).
 
-**Outage behavior.** If the batch slot returns `batch_unavailable`, user-facing callers (categorizer, PDF TOC detection) surface a `BatchFallbackProposal` with retry / run-on-main / skip options. Background callers (learning scanner) log and skip silently.
+**Outage behavior.** If the batch slot returns `batch_unavailable`, PDF TOC detection surfaces a `BatchFallbackProposal` with retry / run-on-main / skip options. Background callers (learning scanner) log and skip silently.
 
 **Model management.** `/model --target batch <name>` swaps the batch slot without disturbing main. `/model` shows both slots' currently loaded models.
 
-## Article Format
-
-Every claim in an article cites lines of a saved source: `[1:12-14]` is lines 12 to 14 of source 1, and a `Sources:` line under each section names the files. The frontmatter lists each source with the hash of the text the article was written from, so `/lint` can report articles whose sources have changed. An update rewrites the article from all of its sources.
-
-Full format specification, frontmatter fields, and update semantics in [docs/article-format.md](docs/article-format.md).
-
 ## Document Import
 
-Drop a file (PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV) into `_inbox/` in your vault and run `/import filename.pdf`. PAL converts it and saves each section under `sources/<document>/`, ready to search or to write articles from. For PDFs, a three-tier chapter detector (embedded TOC → typography → LLM-based) finds boundaries.
+Drop a file (PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV) into `_inbox/` in your vault and run `/import filename.pdf`. PAL converts it and saves each section under `sources/<document>/`, ready to search. For PDFs, a three-tier chapter detector (embedded TOC → typography → LLM-based) finds boundaries.
 
 Details and limitations in [docs/document-import.md](docs/document-import.md).
 

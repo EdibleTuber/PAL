@@ -87,19 +87,18 @@ def test_a_long_pdf_is_one_folder_with_a_source_per_chapter(tmp_path):
     from pal.sources import save_chapters
     url = "https://site.example/r.pdf"
     saved = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two"))
-    assert saved.status == "new" and saved.changed == saved.files and not saved.stale
+    assert saved.status == "new" and saved.changed == saved.files
     source = load_source(tmp_path, saved.files[1])
     assert (source.title, source.url) == ("R: Part 2", f"{url}#page=21")
     assert "two" in source.lines
 
 
-def test_a_changed_pdf_reports_what_is_new_and_whose_text_is_old(tmp_path):
+def test_a_changed_pdf_reports_what_is_new_and_keeps_the_rest(tmp_path):
     from pal.sources import save_chapters
     url = "https://site.example/r.pdf"
     old = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two", "three"))
     same = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "two", "three"))
-    assert same.status == "unchanged" and not same.changed and not same.stale
+    assert same.status == "unchanged" and not same.changed
     new = save_chapters(tmp_path, url=url, title="R", chapters=_chapters("one", "TWO"))
     assert new.status == "updated" and new.changed == (old.files[1],)
-    assert new.stale == old.files[1:]  # rewritten, and gone
     assert (tmp_path / old.files[2]).exists()

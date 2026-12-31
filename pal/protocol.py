@@ -7,7 +7,7 @@ LearningCandidateProposal) live in agent_core.protocol. The transport
 machinery (encode_message, decode_message, STREAM_BUFFER_LIMIT) does too.
 
 Message types defined here are PAL-specific approval/proposal messages tied to
-PAL's domain workflows (research, compile, reorg, consolidate, promote,
+PAL's domain workflows (research, compile, reorg, promote,
 batch_fallback). They register with agent_core.protocol's registry at import
 time so encode_message/decode_message round-trip them correctly.
 """
@@ -71,17 +71,6 @@ class ReorgProposalMessage:
 
 @register_message
 @dataclass
-class ConsolidateProposalMessage:
-    proposal_id: str
-    source_paths: list[str]
-    target_path: str
-    target_title: str
-    rationale: str
-    type: str = "consolidate_proposal"
-
-
-@register_message
-@dataclass
 class UrlFixProposalMessage:
     proposal_id: str
     article_path: str
@@ -104,18 +93,6 @@ class PromoteProposalMessage:
 
 @register_message
 @dataclass
-class PromoteSynthesisProposalMessage:
-    """Daemon to client: a chat-derived synthesis is proposed for promotion to a wiki article."""
-    proposal_id: str
-    title: str
-    rationale: str
-    note_path: str
-    note_body_preview: str
-    type: str = "promote_synthesis_proposal"
-
-
-@register_message
-@dataclass
 class BatchFallbackProposal:
     """Emitted when a user-facing call to the batch inference backend fails
     and the user should choose: retry on batch, run on main, or skip this step.
@@ -126,7 +103,7 @@ class BatchFallbackProposal:
       - declined: caller uses its default fallback
     """
     proposal_id: str
-    caller: Literal["categorizer", "llm_toc"]
+    caller: Literal["llm_toc"]
     context: str
     original_request: dict
     type: str = "batch_fallback_proposal"
@@ -161,10 +138,8 @@ Message = (
     | ResearchApprovalResponseMessage
     | CompileProposalMessage
     | ReorgProposalMessage
-    | ConsolidateProposalMessage
     | UrlFixProposalMessage
     | PromoteProposalMessage
-    | PromoteSynthesisProposalMessage
     | LearningCandidateProposalMessage
     | BatchFallbackProposal
     | BatchFallbackApprovalMessage

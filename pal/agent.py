@@ -1,7 +1,6 @@
 """PALAgent: PAL's agent_core Agent subclass.
 
-Owns the PAL-specific infrastructure (wiki, categorizer, researcher, articles,
-tool executor, prompt builder, learning scanner) and implements the
+Owns the PAL-specific infrastructure (wiki, researcher, tool executor, prompt builder, learning scanner) and implements the
 chat/command/system-prompt extension points for the agent_core daemon.
 
 Framework managers (profile, wisdom, learning, allowlist, approval_registry,
@@ -38,22 +37,18 @@ from pal.commands import (
 )
 from pal.tools import (
     AddLearning,
-    Consolidate,
     CreateFile,
     DeleteFile,
     EditFile,
     MoveFile,
-    ProposeConsolidate,
     ProposePromote,
     ProposeReorg,
     ProposeResearch,
-    PromoteSynthesisProposal,
     Reorg,
     ReplaceInFile,
     ResearchTopic,
     UpdateScratch,
     WaitForReindex,
-    WriteArticle,
 )
 from agent_core.scratchpad import ScratchpadTooLarge
 from pal.prompts.system import PAL_BASE_PROMPT
@@ -107,7 +102,7 @@ class PALAgent(Agent):
     """The PAL agent. Subclass of agent_core.agent.Agent.
 
     `setup()` constructs PAL-specific infrastructure (wiki, prompt builder,
-    categorizer, fetcher, converter, researcher, articles, tool executor,
+    fetcher, converter, researcher, reorganizer, tool executor,
     learning scanner). Per-turn objects whose construction requires the
     client `writer` (e.g. progress/proposal callbacks) are wired with no-op
     placeholders here and rebuilt or overridden per-turn in handle_chat
@@ -118,17 +113,14 @@ class PALAgent(Agent):
     config: PALConfig  # type-narrows the framework attr
 
     # Phase F: declarative registration. PR2 populates vault tools;
-    # PR3-PR4 add research/compile/consolidate/reorg/wait; PR7 adds
+    # PR3-PR4 add research/reorg/wait; PR7 adds
     # PAL-specific overrides for update_scratch and add_learning (shadow
     # the framework builtins to preserve PAL's parameter names and
     # git-commit behaviour). The framework's BUILTIN_TOOLS and
     # BUILTIN_COMMANDS are unioned in automatically by run_daemon._attach_registries.
     tools = [EditFile, CreateFile, MoveFile, DeleteFile, ReplaceInFile,
              ProposeResearch, ResearchTopic,
-             WriteArticle,
-             ProposeConsolidate, Consolidate,
              ProposeReorg, ProposePromote, Reorg,
-             PromoteSynthesisProposal,
              WaitForReindex,
              UpdateScratch, AddLearning]
     # Phase F PR5: PAL-specific command subclasses. The framework's
@@ -171,8 +163,6 @@ class PALAgent(Agent):
         # owns the call.
         self.allowlist.seed()
 
-        from pal.articles import ArticleStore
-        from pal.categorizer import Categorizer
         from pal.reorg import Reorganizer
         from pal.researcher import Researcher
         from pal.wiki import WikiManager
@@ -181,7 +171,7 @@ class PALAgent(Agent):
 
         # Wiki: vault read/write surface. init_vault() ensures the vault
         # directory and _index.md exist; rebuild_index() reconciles
-        # _index.md with on-disk articles, so external modifications made
+        # _index.md with the notes on disk, so external modifications made
         # while the agent was offline are reflected on startup.
         self.wiki = WikiManager(config.vault_path)
         self.wiki.init_vault()
@@ -200,16 +190,12 @@ class PALAgent(Agent):
         else:
             self.batch_inference = None
 
-        # Inference client used for cheap "batch" tasks (categorization,
+        # Inference client used for cheap "batch" tasks (picking sources,
         # learning extraction). Falls back to the primary client when no
         # batch endpoint is configured.
         effective_batch = (
             self.batch_inference if self.batch_inference is not None else self.inference
         )
-
-        # Categorizer: picks the topic folder for a new article. Uses
-        # the batch client when available.
-        self.categorizer = Categorizer(effective_batch)
 
         # URL fetch + document conversion utilities (used by researcher
         # and by some tool handlers).
@@ -232,22 +218,10 @@ class PALAgent(Agent):
             on_progress=None,
         )
 
-        # Writes articles from sources. Used by the write_article, consolidate,
-        # reorg and promote tools.
-        self.articles = ArticleStore(
-            vault_path=config.vault_path,
-            wiki=self.wiki,
-            inference=effective_batch,
-            categorizer=self.categorizer,
-            retrieval=self.retrieval,
-            max_body_chars=config.max_inference_body_chars,
-        )
-
-        # Reorganizer: vault file moves and merges.
+        # Reorganizer: vault file moves.
         self.reorganizer = Reorganizer(
             vault_path=config.vault_path,
             wiki=self.wiki,
-            articles=self.articles,
             retrieval=self.retrieval,
         )
 
@@ -356,7 +330,7 @@ class PALAgent(Agent):
                 # decline/skip: candidate already cleared by take_pending
                 return
 
-            # Registry-backed routing for research/compile/reorg/consolidate/promote.
+            # Registry-backed routing for research/reorg/promote.
             if msg.decision == "approve":
                 self.approval_registry.approve(msg.proposal_id)
             elif msg.decision == "decline":

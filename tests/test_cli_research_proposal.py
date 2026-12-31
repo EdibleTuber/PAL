@@ -68,7 +68,7 @@ def test_format_reorg_proposal_includes_ops_and_preview():
         proposal_id="xyz",
         operations=[
             {"type": "move", "src": "AI-Agents/old.md", "dst": "AI-Agents/new.md"},
-            {"type": "merge", "src": "AI-Security/a.md", "dst": "AI-Security/b.md"},
+            {"type": "move", "src": "AI-Security/a.md", "dst": "AI-Security/b.md"},
         ],
         rationale="clean up names and dedupe",
         references_preview=5,
@@ -76,7 +76,7 @@ def test_format_reorg_proposal_includes_ops_and_preview():
     text = format_reorg_proposal(msg)
     assert "reorg" in text.lower()
     assert "[move]" in text
-    assert "[merge]" in text
+    assert "[move]" in text
     assert "AI-Agents/old.md" in text
     assert "AI-Agents/new.md" in text
     assert "AI-Security/a.md" in text

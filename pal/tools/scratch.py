@@ -55,7 +55,7 @@ class UpdateScratch(Tool):
                 "type": "string",
                 "description": (
                     "New scratchpad content. Markdown is fine. Keep it "
-                    "terse -- it's working state, not a wiki article."
+                    "terse -- it's working state, not a note."
                 ),
             },
         },

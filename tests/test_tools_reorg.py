@@ -379,28 +379,33 @@ async def test_propose_promote_no_managers(tmp_path):
 # Q3 / Q4 — error boundaries
 # ---------------------------------------------------------------------------
 
-async def test_reorg_unexpected_merge_error_becomes_failed_row(tmp_path):
-    """Q3: an unexpected exception from a mid-batch op (here: the merge's LLM
-    call) must become a failed row, not abort the report: earlier ops report
+async def test_reorg_unexpected_error_becomes_failed_row(tmp_path):
+    """Q3: an unexpected exception from a mid-batch op must
+    become a failed row, not abort the report: earlier ops report
     ok with the ground-truth echo, and rebuild_index still runs."""
     from agent_core.approval_registry import ApprovalRegistry
     from pal.reorg import Reorganizer
 
     (tmp_path / "A.md").write_text("alpha")
     (tmp_path / "B.md").write_text("beta")
-    (tmp_path / "C.md").write_text("gamma")
 
-    articles = MagicMock()
-    articles.merge = AsyncMock(side_effect=RuntimeError("LLM boom"))
     wiki = MagicMock()
     reorganizer = Reorganizer(
-        vault_path=tmp_path, wiki=wiki, articles=articles, retrieval=None
+        vault_path=tmp_path, wiki=wiki, retrieval=None
     )
+    real_move = reorganizer._execute_move
+
+    def move(op):
+        if op["src"] == "B.md":
+            raise RuntimeError("disk boom")
+        return real_move(op)
+
+    reorganizer._execute_move = move
 
     registry = ApprovalRegistry()
     ops = [
         {"type": "move", "src": "A.md", "dst": "A2.md"},
-        {"type": "merge", "src": "B.md", "dst": "C.md"},
+        {"type": "move", "src": "B.md", "dst": "B2.md"},
     ]
     pid = registry.create_proposal(
         kind="reorg", operations=ops, rationale="mid-batch failure",
@@ -414,12 +419,12 @@ async def test_reorg_unexpected_merge_error_becomes_failed_row(tmp_path):
     assert report["total"] == 2
     assert report["ok"] == 1
     assert report["failed"] == 1
-    move_row, merge_row = report["per_op"]
+    move_row, failed_row = report["per_op"]
     assert move_row["status"] == "ok"
     assert move_row["src_exists_after"] is False
     assert move_row["dst_exists_after"] is True
-    assert merge_row["status"] == "failed"
-    assert "LLM boom" in merge_row["reason"]
+    assert failed_row["status"] == "failed"
+    assert "disk boom" in failed_row["reason"]
     wiki.rebuild_index.assert_called_once()
 
 

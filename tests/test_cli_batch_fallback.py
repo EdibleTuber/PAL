@@ -14,12 +14,12 @@ from pal.protocol import (
 def test_format_batch_fallback_proposal_includes_caller_and_context():
     msg = BatchFallbackProposal(
         proposal_id="p1",
-        caller="categorizer",
+        caller="llm_toc",
         context="categorizing compile for raw/summaries/X.md",
         original_request={"messages": [{"role": "user", "content": "hi"}]},
     )
     text = format_batch_fallback_proposal(msg)
-    assert "categorizer" in text
+    assert "llm_toc" in text
     assert "raw/summaries/X.md" in text
     assert "[r]" in text.lower()
     assert "[m]" in text.lower()

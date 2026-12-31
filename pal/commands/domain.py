@@ -19,7 +19,7 @@ INBOX_DIR = "_inbox"  # where the user drops files to import; never indexed
 class Lint(Command):
     name = "lint"
     args = ""
-    description = "Lint wiki articles"
+    description = "Check the vault's notes for problems"
     requires = ("wiki",)
 
     async def run(self, raw_args: str, ctx) -> AsyncIterator:
@@ -419,7 +419,7 @@ class Status(Command):
                 f"Config default: {ctx.agent.config.model}\n"
                 f"Reasoning: {reasoning_label} (effective: {reasoning_mode})\n"
                 f"Server: {ctx.agent.inference.base_url}\n"
-                f"Vault: {ctx.agent.wiki.vault_path} ({len(articles)} articles)\n"
+                f"Vault: {ctx.agent.wiki.vault_path} ({len(articles)} notes)\n"
                 f"Collection: {ctx.agent.retrieval.collection_id}"
             ),
             command="status",

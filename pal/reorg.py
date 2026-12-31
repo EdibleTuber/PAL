@@ -1,7 +1,6 @@
 """Reorganizer -- consent-gated vault reorg operations.
 
-Owns validation, link-reference scanning, and execution of move/merge
-operations. Pure of protocol concerns; a separate layer (tools.py)
+Owns validation, link-reference scanning, and execution of move operations. Pure of protocol concerns; a separate layer (tools.py)
 handles proposal/approval lifecycle.
 """
 from __future__ import annotations
@@ -21,12 +20,10 @@ class Reorganizer:
         self,
         vault_path: Path,
         wiki,              # WikiManager or None (tests may pass None)
-        articles,          # ArticleStore or None (only needed for merge ops)
         retrieval=None,    # RetrievalClient | None
     ) -> None:
         self.vault_path = vault_path
         self.wiki = wiki
-        self.articles = articles
         self.retrieval = retrieval
 
     # ---- single-op primitive ----
@@ -69,7 +66,7 @@ class Reorganizer:
             return errors
 
         # Simulate execution state: track which srcs are "consumed"
-        # (moved/merged away) and which dsts are "produced" as we walk.
+        # (moved away) and which dsts are "produced" as we walk.
         consumed: set[str] = set()
         produced: set[str] = set()
         seen_srcs: set[str] = set()
@@ -81,7 +78,7 @@ class Reorganizer:
             dst = op.get("dst", "")
             prefix = f"op {idx+1} ({op_type})"
 
-            if op_type not in ("move", "merge"):
+            if op_type != "move":
                 errors.append(f"{prefix}: unknown type {op_type!r}")
                 continue
 
@@ -126,17 +123,11 @@ class Reorganizer:
             dst_exists_now = (dst in produced) or (
                 (self.vault_path / dst).exists() and dst not in consumed
             )
-            if op_type == "move":
-                if dst_exists_now:
-                    errors.append(f"{prefix}: dst already exists (collision): {dst}")
-                    continue
-                consumed.add(src)
-                produced.add(dst)
-            else:  # merge
-                if not dst_exists_now:
-                    errors.append(f"{prefix}: dst does not exist for merge: {dst}")
-                    continue
-                consumed.add(src)
+            if dst_exists_now:
+                errors.append(f"{prefix}: dst already exists (collision): {dst}")
+                continue
+            consumed.add(src)
+            produced.add(dst)
 
         return errors
 
@@ -198,41 +189,6 @@ class Reorganizer:
 
     # ---- execution ----
 
-    def execute_operations(self, operations: list[dict]) -> list[dict]:
-        """Execute a batch of operations sequentially. Returns per-op results.
-
-        Sync variant -- only supports move ops. Merge ops must go through
-        execute_operations_async (added in R6)."""
-        results: list[dict] = []
-        for op in operations:
-            op_type = op.get("type")
-            if op_type == "move":
-                results.append(self._execute_move(op))
-            elif op_type == "merge":
-                results.append({
-                    "op": "merge",
-                    "src": op.get("src", ""),
-                    "dst": op.get("dst", ""),
-                    "status": "failed",
-                    "reason": "merge requires execute_operations_async",
-                    "references_rewritten": 0,
-                })
-            else:
-                results.append({
-                    "op": str(op_type),
-                    "src": op.get("src", ""),
-                    "dst": op.get("dst", ""),
-                    "status": "failed",
-                    "reason": f"unknown op type: {op_type!r}",
-                    "references_rewritten": 0,
-                })
-        if self.wiki is not None:
-            try:
-                self.wiki.rebuild_index()
-            except Exception as exc:
-                logger.warning("rebuild_index failed after reorg: %s", exc)
-        return results
-
     def _execute_move(self, op: dict) -> dict:
         src = op.get("src", "")
         dst = op.get("dst", "")
@@ -289,15 +245,13 @@ class Reorganizer:
 
     async def execute_operations_async(self, operations: list[dict]) -> list[dict]:
         """Execute a batch of operations sequentially. Returns per-op
-        results. Async because a merge rewrites the article with the model."""
+        results. Async because it triggers a reindex."""
         results: list[dict] = []
         for op in operations:
             op_type = op.get("type")
             try:
                 if op_type == "move":
                     results.append(self._execute_move(op))
-                elif op_type == "merge":
-                    results.append(await self._execute_merge(op))
                 else:
                     results.append({
                         "op": str(op_type),
@@ -308,8 +262,7 @@ class Reorganizer:
                         "references_rewritten": 0,
                     })
             except Exception as exc:
-                # Unexpected per-op failure (e.g. the merge's LLM call
-                # raising, or an unguarded file read). Record a failed row
+                # Unexpected per-op failure. Record a failed row
                 # and continue the batch: partial failure must not abort the
                 # report or skip the index rebuild below.
                 logger.exception(
@@ -339,58 +292,6 @@ class Reorganizer:
             except Exception as exc:
                 logger.warning("reorg reindex trigger failed: %s", exc)
         return results
-
-    async def _execute_merge(self, op: dict) -> dict:
-        src = op.get("src", "")
-        dst = op.get("dst", "")
-        src_full = self.vault_path / src
-        dst_full = self.vault_path / dst
-
-        if not src_full.exists():
-            return {"op": "merge", "src": src, "dst": dst,
-                    "status": "failed",
-                    "reason": f"src does not exist: {src}",
-                    "references_rewritten": 0}
-        if not dst_full.exists():
-            return {"op": "merge", "src": src, "dst": dst,
-                    "status": "failed",
-                    "reason": f"dst does not exist: {dst}",
-                    "references_rewritten": 0}
-        if self.articles is None:
-            return {"op": "merge", "src": src, "dst": dst,
-                    "status": "failed",
-                    "reason": "article store not available",
-                    "references_rewritten": 0}
-
-        merge_result = await self.articles.merge(src, dst)
-        if merge_result.get("status") != "updated":
-            return {
-                "op": "merge", "src": src, "dst": dst,
-                "status": merge_result.get("status", "failed"),
-                "reason": merge_result.get("reason", "merge failed"),
-                "references_rewritten": 0,
-            }
-
-        try:
-            refs = self._rewrite_references(src, dst)
-        except Exception as exc:
-            return {"op": "merge", "src": src, "dst": dst,
-                    "status": "failed",
-                    "reason": f"link rewrite failed after merge: {exc}",
-                    "references_rewritten": 0}
-
-        # The merge committed the vault first, so git history keeps this file.
-        src_full.unlink()
-
-        if self.wiki is not None:
-            try:
-                self.wiki.git_commit(f"reorg: merge {src} into {dst}")
-            except Exception as exc:
-                logger.warning("git commit failed after merge: %s", exc)
-
-        return {"op": "merge", "src": src, "dst": dst,
-                "status": "ok",
-                "references_rewritten": refs}
 
     def _rewrite_references(self, old_path: str, new_path: str) -> int:
         """Rewrite `](old_path)` occurrences to `](new_path)` across the

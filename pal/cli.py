@@ -26,8 +26,6 @@ from pal.protocol import (
     ResearchProposalMessage,
     ResearchApprovalResponseMessage,
     CompileProposalMessage,
-    ConsolidateProposalMessage,
-    PromoteSynthesisProposalMessage,
     ReorgProposalMessage,
     UrlFixProposalMessage,
     BatchFallbackProposal,
@@ -141,46 +139,6 @@ def format_batch_fallback_proposal(msg: "BatchFallbackProposal") -> str:
         f"  Caller:    {msg.caller}",
         f"  Context:   {msg.context}",
         "  [r]etry on batch  [m]ain (one-off)  [s]kip",
-        "> ",
-    ]
-    return "\n".join(lines)
-
-
-def format_consolidate_proposal(msg: "ConsolidateProposalMessage") -> str:
-    """Render a consolidate proposal approval prompt. Pure formatter."""
-    lines = [
-        "",
-        "────────── PAL proposes consolidate ──────────",
-        f"  Sources ({len(msg.source_paths)}):",
-    ]
-    for path in msg.source_paths:
-        lines.append(f"    {path}")
-    lines.extend([
-        f"  Target:    {msg.target_path}",
-        f"  Title:     {msg.target_title}",
-        f"  Rationale: {msg.rationale}",
-        "  [a]pprove  [d]ecline  [e]dit",
-        "> ",
-    ])
-    return "\n".join(lines)
-
-
-def format_promote_synthesis_proposal(msg: "PromoteSynthesisProposalMessage") -> str:
-    """Render a chat-derived synthesis promotion approval prompt. Pure formatter."""
-    preview = msg.note_body_preview.strip()
-    if len(preview) > 600:
-        preview = preview[:597] + "..."
-    preview_lines = preview.splitlines() or [""]
-    indented_preview = "\n".join(f"    {line}" for line in preview_lines)
-    lines = [
-        "",
-        "────────── PAL proposes promote (chat synthesis) ──────────",
-        f"  Title:     {msg.title}",
-        f"  Note path: {msg.note_path}",
-        f"  Rationale: {msg.rationale}",
-        "  Preview:",
-        indented_preview,
-        "  [a]pprove  [d]ecline",
         "> ",
     ]
     return "\n".join(lines)
@@ -446,44 +404,6 @@ async def run_repl() -> None:
                         elif choice in ("e", "edit"):
                             response = ResearchApprovalResponseMessage(
                                 proposal_id=msg.proposal_id, decision="decline"
-                            )
-                        else:
-                            response = ResearchApprovalResponseMessage(
-                                proposal_id=msg.proposal_id, decision="decline"
-                            )
-                        await client.send(response)
-                        continue
-                    elif isinstance(msg, ConsolidateProposalMessage):
-                        if live is not None:
-                            live.stop()
-                            live = None
-                        print(format_consolidate_proposal(msg), end="", flush=True)
-                        loop = asyncio.get_running_loop()
-                        choice = (await loop.run_in_executor(None, input)).strip().lower()
-                        if choice in ("a", "approve"):
-                            response = ResearchApprovalResponseMessage(
-                                proposal_id=msg.proposal_id, decision="approve"
-                            )
-                        elif choice in ("e", "edit"):
-                            response = ResearchApprovalResponseMessage(
-                                proposal_id=msg.proposal_id, decision="decline"
-                            )
-                        else:
-                            response = ResearchApprovalResponseMessage(
-                                proposal_id=msg.proposal_id, decision="decline"
-                            )
-                        await client.send(response)
-                        continue
-                    elif isinstance(msg, PromoteSynthesisProposalMessage):
-                        if live is not None:
-                            live.stop()
-                            live = None
-                        print(format_promote_synthesis_proposal(msg), end="", flush=True)
-                        loop = asyncio.get_running_loop()
-                        choice = (await loop.run_in_executor(None, input)).strip().lower()
-                        if choice in ("a", "approve"):
-                            response = ResearchApprovalResponseMessage(
-                                proposal_id=msg.proposal_id, decision="approve"
                             )
                         else:
                             response = ResearchApprovalResponseMessage(
