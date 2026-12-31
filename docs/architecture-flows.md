@@ -27,7 +27,8 @@ Web research
     v
   PageFetcher.fetch() (web pages and PDFs) --> save_source() --> sources/{url-slug}-{hash8}.md (full text)
   At most `depth` new pages per topic. Pages the vault has are checked for
-  changes and do not count.
+  changes and do not count. If one changed, notes that cite it get the new line
+  numbers, or a "source changed" mark where the cited lines are gone.
     |
     v
   Index, then report: what was looked for, what was saved or already there,
