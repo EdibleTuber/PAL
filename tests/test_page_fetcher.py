@@ -31,15 +31,18 @@ def _pdf(pages=1, title="", text=BODY, password=None) -> bytes:
 
 @pytest.fixture
 def web(monkeypatch):
-    """Serve `web.reply` for every request and record the URLs asked for."""
+    """Serve `web.reply`, or a redirect in `web.redirects`, and record the URLs asked for."""
     class Web:
         reply = httpx.Response(200)
         asked: list[str] = []
+        redirects: dict[str, str] = {}
     state = Web()
-    state.asked = []
+    state.asked, state.redirects = [], {}
 
     def handle(request):
         state.asked.append(str(request.url))
+        if to := state.redirects.get(str(request.url)):
+            return httpx.Response(301, headers={"location": to})
         r = state.reply
         return httpx.Response(r.status_code, headers=r.headers, content=r.content)
 
@@ -93,7 +96,7 @@ async def test_ordinary_pages_still_go_through_the_page_reader(web, fetcher):
     (b"<html>Please log in</html>", 200, "not one"),
     (b"%PDF-1.7\ngarbage", 200, "could not be read"),
     (_pdf(), 403, "HTTP 403"),
-    (_pdf(), 302, "HTTP 302"),
+    (_pdf(), 302, "another site"),
     (_pdf(text=""), 200, "no text"),
     (_pdf(password="x"), 200, "password"),
 ])
@@ -117,6 +120,18 @@ async def test_too_large_or_too_long_is_refused(web, fetcher, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_pdf_redirect_is_followed_only_within_the_site(web, fetcher):
+    _serve(web, _pdf())
+    web.redirects = {
+        "http://site.example/a.pdf": "https://site.example/a.pdf",
+        "https://site.example/b.pdf": "https://other.example/b.pdf",
+    }
+    assert BODY in (await fetcher.fetch("http://site.example/a.pdf")).text
+    with pytest.raises(FetchError, match="another site"):
+        await fetcher.fetch("https://site.example/b.pdf")
+    assert "https://other.example/b.pdf" not in web.asked
+
+
 async def test_private_addresses_are_never_asked(web, fetcher):
     _serve(web, _pdf())
     with pytest.raises(FetchError, match="private"):

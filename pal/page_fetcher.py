@@ -9,9 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
-
-from agent_core.utils.fetcher import FetchError, FetchResult, URLFetcher, check_url_safety
+from agent_core.utils.fetcher import FetchError, FetchResult, URLFetcher
 from pal.pdf import PdfError, read_chapters, read_outline
 from pal.pdf_structure import Chapter, ChapterBoundary, plan_chapters
 
@@ -61,10 +59,7 @@ class PageFetcher(URLFetcher):
         )
 
     async def _download(self, url: str) -> bytes:
-        check_url_safety(url)
-        async with httpx.AsyncClient(
-            timeout=self.timeout, follow_redirects=False, headers=self.headers,
-        ) as client, client.stream("GET", url) as resp:
+        async with self.open(url) as resp:
             if resp.status_code != 200:
                 raise FetchError(f"HTTP {resp.status_code} for {url}")
             raw = bytearray()
