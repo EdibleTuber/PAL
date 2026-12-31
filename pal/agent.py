@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import replace
 from typing import AsyncIterator
 
@@ -52,8 +53,8 @@ from pal.tools import (
     WaitForReindex,
 )
 from agent_core.scratchpad import ScratchpadTooLarge
-from pal.prompts.system import PAL_BASE_PROMPT
-from pal.tools.research import note_tool_use, refusal_note, research_stopped
+from pal.prompts.system import CHECK_ANSWER, CITE_NOTE, PAL_BASE_PROMPT
+from pal.tools.research import READING_TOOLS, note_tool_use, refusal_note, research_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,12 @@ NO_ANSWER = (
     "Nothing was lost, so you can ask me to continue."
 )
 CUT_OFF = "\n\n_(My reply was cut off at its length limit. Ask me to continue.)_"
+
+
+# `path.md:12`, as the prompt asks for it.
+_CITATION = re.compile(r"\.md:\d")
+# A shorter reply is a confirmation or a question, not an answer to source.
+_CITED_FROM_CHARS = 400
 
 
 def _log_scan_failure(task: asyncio.Task) -> None:
@@ -301,6 +308,38 @@ class PALAgent(Agent):
             return replace(completion, content=completion.content + CUT_OFF)
         return completion
 
+    async def _check_citations(
+        self, completion: CompletionResult, messages: list[dict], model: str,
+        max_tokens: int, ctx: HandlerContext, writer,
+    ) -> CompletionResult:
+        """Have the model revise an answer from the vault that cites nothing.
+
+        One try. Whatever goes wrong with it, the first answer still stands.
+        """
+        draft = completion.content or ""
+        if len(draft) < _CITED_FROM_CHARS or _CITATION.search(draft):
+            return completion
+        writer.write(encode_message(ToolProgressMessage(tool="check_answer", arguments={})))
+        await writer.drain()
+        try:
+            checked = await self.inference.complete(
+                messages + [
+                    {"role": "assistant", "content": draft},
+                    {"role": "user", "content": CHECK_ANSWER},
+                ],
+                tools=self.tool_executor.schemas(), reasoning="off",
+                model=model, max_tokens=max_tokens,
+            )
+        except Exception as exc:
+            logger.warning("Could not check the answer for citations: %s", exc)
+            return completion
+        self.record_usage(ctx.channel_id, checked.usage)
+        cut_off = checked.usage and checked.usage.completion_tokens >= max_tokens
+        if checked.type != "text" or cut_off or not _CITATION.search(checked.content or ""):
+            logger.warning("The answer still cites nothing after the check")
+            return completion
+        return replace(completion, content=checked.content)
+
     async def handle_other(self, msg, ctx: HandlerContext) -> None:
         """Route PAL-specific approval / batch-fallback messages.
 
@@ -536,6 +575,8 @@ class PALAgent(Agent):
             # Nothing in them can close the boundary without guessing this id.
             boundary_guid = generate_guid()
 
+            read_vault = False
+
             # Tool-use loop
             for _round in range(max_tool_rounds):
                 raw_calls = [
@@ -558,11 +599,13 @@ class PALAgent(Agent):
 
                     result = await self.tool_executor.run(tc.name, tc.arguments, ctx)
                     note_tool_use(tc.name, ctx)
+                    read_vault |= tc.name in READING_TOOLS
                     # PAL's own instruction goes after the closing tag: the
                     # system prompt says not to follow anything inside it.
                     conv.add_tool_result(
                         tc.id,
                         wrap_untrusted(result, boundary_guid)
+                        + (f"\n\n{CITE_NOTE}" if tc.name in READING_TOOLS else "")
                         + refusal_note(tc.name, ctx),
                     )
 
@@ -584,6 +627,9 @@ class PALAgent(Agent):
                 self.record_usage(ctx.channel_id, completion.usage)
                 completion = await self._never_blank(
                     completion, messages, turn_model, max_reply_tokens, ctx)
+                if completion.type == "text" and read_vault:
+                    completion = await self._check_citations(
+                        completion, messages, turn_model, max_reply_tokens, ctx, writer)
 
                 if completion.type == "text":
                     response_text = completion.content or ""

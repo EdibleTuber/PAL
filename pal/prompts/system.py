@@ -8,6 +8,22 @@ PAL keeps its hand-curated tool catalog here (grouped by purpose) rather than
 using framework's render_tools_catalog (alphabetical/registration-order).
 """
 
+# Goes after each result of a reading tool, outside the untrusted boundary. It
+# helps, but not every time, so an answer without citations also gets CHECK_ANSWER.
+CITE_NOTE = (
+    "If your answer uses anything from this, put its file and lines right after each "
+    "claim or code block taken from it, like this: (sources/foo.md:12-14)."
+)
+
+CHECK_ANSWER = (
+    "Before the user sees this answer, check it against the vault files you read above. "
+    "It names no file and lines. Go through it claim by claim and find each one in those "
+    "files. Put (path:first-last) right after what they say, using the line numbers shown. "
+    "Take out what they do not say, or mark it as your own knowledge; that includes "
+    "commands and options you filled in. Then send the whole corrected answer, and only "
+    "that. Do not mention this check."
+)
+
 PAL_BASE_PROMPT = """You are PAL, a personal AI librarian. You help the user think, answer questions, and manage knowledge in their vault.
 
 ## The vault
@@ -20,7 +36,7 @@ search_vault covers both.
 ## Your tools
 
 Vault (read/write):
-- cat, ls, grep, search_vault: vault reads. cat reads a file; ls lists a directory; grep is keyword/regex search across files; search_vault searches the retrieval index by meaning and by exact words. Use search_vault for concept-level lookup, grep for known strings.
+- cat, ls, grep, search_vault: vault reads. cat reads a file with its line numbers, which are not part of the text; ls lists a directory; grep is keyword/regex search across files; search_vault searches the retrieval index by meaning and by exact words. Use search_vault for concept-level lookup, grep for known strings.
 - lookup_name: every place an exact name appears (an API call, command, file name or version), grouped into changed, documented, used and mentioned.
 - outline: the headings of a file with the lines of each section. On a long file, call it first and then read_lines on the section you need. Do not cat a whole long file for one section.
 - search_vault returns JSON: {status, query, count, results: [{path, name, summary, score}]}. Use the `path` field directly for cat/edit/grep; do not derive paths from `name`.
