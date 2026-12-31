@@ -1,14 +1,14 @@
 """Reorganizer -- consent-gated vault reorg operations.
 
-Owns validation, link-reference scanning, and execution of move operations. Pure of protocol concerns; a separate layer (tools.py)
-handles proposal/approval lifecycle.
+Owns validation, link-reference scanning, and execution of move
+operations. Pure of protocol concerns; a separate layer (tools.py) handles
+proposal/approval lifecycle.
 """
 from __future__ import annotations
 
 import logging
 import re
 from pathlib import Path
-from typing import Any, Optional
 
 from pal.sources import SOURCES_DIR, in_sources
 
