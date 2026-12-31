@@ -174,6 +174,10 @@ def _tool_progress_label(tool: str, arguments: dict) -> str:
         return f"[searching for \"{arguments.get('pattern', '?')}\"...]"
     if tool == "search_vault":
         return f"[searching vault for \"{arguments.get('query', '?')}\"...]"
+    if tool == "lookup_name":
+        return f"[looking up {arguments.get('name', '?')}...]"
+    if tool == "outline":
+        return f"[listing the sections of {arguments.get('path', '?')}...]"
     if tool == "edit_file":
         return f"[editing {arguments.get('path', '?')}...]"
     if tool == "create_file":

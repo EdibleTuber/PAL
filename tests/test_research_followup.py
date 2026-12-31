@@ -17,7 +17,7 @@ from tests.test_research_refusal import (  # noqa: F401  (fixtures)
 DONE = CompletionResult(type="text", content="All covered.")
 
 
-def _call(name, **arguments):
+def _call(name, /, **arguments):
     return CompletionResult(type="tool_calls", tool_calls=[
         ToolCall(id=f"{name}-{id(arguments)}", name=name, arguments=arguments)])
 
@@ -62,7 +62,7 @@ async def test_a_second_proposal_without_reading_does_not_reach_the_user(researc
 
 
 @pytest.mark.parametrize("reading", [
-    ("cat", {"path": "_index.md"}), ("grep", {"pattern": "x"}), ("read_lines", {"path": "_index.md"})])
+    ("cat", {"path": "_index.md"}), ("grep", {"pattern": "x"}), ("lookup_name", {"name": "x"}), ("read_lines", {"path": "_index.md"})])
 async def test_after_reading_pal_may_propose_a_follow_up(research, user, reading):  # noqa: F811
     name, args = reading
     _script(research, _proposal_call(0), "research", _call(name, **args), _proposal_call(1), DONE)

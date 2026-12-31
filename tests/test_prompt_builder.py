@@ -95,9 +95,11 @@ def test_base_prompt_says_when_a_note_is_wanted():
     assert "save it as a note only if they ask" in lower
 
 
-def test_base_prompt_asks_to_check_newer_sources():
-    lower = PAL_BASE_PROMPT.lower()
-    assert "newer source" in lower and "removed" in lower
+def test_base_prompt_rules_for_every_answer_from_the_vault():
+    rules = PAL_BASE_PROMPT.split("## Answering from the vault")[1].split("\n## ")[0]
+    assert "every answer that uses the vault" in rules
+    assert "lookup_name" in rules and "removed" in rules
+    assert "own knowledge" in rules
 
 
 def test_base_prompt_mentions_wait_for_reindex():
