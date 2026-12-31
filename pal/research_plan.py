@@ -3,7 +3,7 @@
 Web queries leave this machine, so the calls that write them see only the topic
 the user approved and what those calls wrote themselves. Vault text, which can
 include private notes, goes only to `answered`, and all that comes back from it
-is question numbers.
+is yes or no.
 """
 import json
 import logging
@@ -13,7 +13,6 @@ from datetime import date
 
 from agent_core.boundary import SANITIZATION_SYSTEM_PROMPT, generate_guid, wrap_untrusted
 from agent_core.utils.sanitizer import sanitize
-from pal.source_picker import parse_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -84,17 +83,27 @@ async def answered(question: str, passages: list[str], inference) -> bool:
     listing = "\n\n".join(
         f"Passage {n}:\n{_clean(p, guid)}" for n, p in enumerate(passages, 1)
     )
+    # Asked for one yes or no, the model says yes to passages that are merely on
+    # the subject. Going through the parts of the question makes it look.
     reply = await _ask(inference, (
         f"Question: {question}\n\n"
-        "Could someone answer the main point of this question from the passages "
-        "below, taken together? They need not cover every detail. Passages that "
-        "only mention the subject, or are about a different product, version or "
-        "subject, do not count.\n\n"
-        "If so, reply with only a JSON list of the passages that answer it, such "
-        "as [2, 3]. If not, reply [].\n\n"
+        "Check whether the passages below already answer this question. First split "
+        "it into the separate things it asks for, including each version, platform "
+        "and product it names. For each, give the number of a passage that states "
+        "the answer, or 0 if none does. A passage counts only if it gives the "
+        "information itself: mentioning the subject is not enough, and neither is "
+        "information about another version, platform or product, or one that does "
+        "not say which it is about. When in doubt, use 0.\n\n"
+        "Reply with only a JSON list, one entry per thing asked, like this:\n"
+        '[{"asks": "first thing", "passage": 3}, {"asks": "second thing", "passage": 0}]\n\n'
         + wrap_untrusted(listing, guid)
     ))
-    return bool(parse_numbers(reply, len(passages)))
+    parts = _json_list(reply, single=True)
+    return bool(parts) and all(
+        isinstance(p, dict) and type(p.get("passage")) is int
+        and 1 <= p["passage"] <= len(passages)
+        for p in parts
+    )
 
 
 async def _ask(inference, user: str) -> str:
@@ -109,12 +118,15 @@ async def _ask(inference, user: str) -> str:
     return result.content if isinstance(result.content, str) else ""
 
 
-def _json_list(reply: str) -> list:
+def _json_list(reply: str, single: bool = False) -> list:
+    """The list in a reply. With `single`, a lone object is a list of one."""
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", reply.strip())
     try:
         value = json.loads(text)
     except ValueError:
         return []
+    if single and isinstance(value, dict):
+        return [value]
     return value if isinstance(value, list) else []
 
 

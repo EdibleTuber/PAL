@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 MAX_ROUNDS = 2
 _MAX_CANDIDATES = 24
 _PASSAGES_PER_QUESTION = 8
+_HITS_PER_QUESTION = 24  # enough to be left with passages once notes are dropped
 # How long to wait for new sources to be indexed. A long report takes minutes.
 _INDEX_WAIT_SECONDS = 120
 _INDEX_WAIT_MAX_SECONDS = 450
@@ -144,14 +145,19 @@ class Researcher:
         covered, still_open, checked = [], [], True
         for q in questions:
             try:
-                hits = await self.retrieval.search(q.text, limit=_PASSAGES_PER_QUESTION)
+                hits = await self.retrieval.search(q.text, limit=_HITS_PER_QUESTION)
             except Exception as exc:
                 logger.warning("Could not search the vault: %s", exc)
                 checked = False
                 still_open.append(q)
                 continue
-            passages = [str(h.get("passage") or h.get("summary") or "") for h in hits]
-            done = await answered(q.text, [p for p in passages if p], self.inference)
+            # Notes are what the user and PAL wrote, not research on the question.
+            passages = [
+                str(h.get("passage") or h.get("summary") or "") for h in hits
+                if not str(h.get("id", "")).startswith("notes/")
+            ]
+            passages = [p for p in passages if p][:_PASSAGES_PER_QUESTION]
+            done = await answered(q.text, passages, self.inference)
             (covered if done else still_open).append(q)
         return covered, still_open, checked
 
