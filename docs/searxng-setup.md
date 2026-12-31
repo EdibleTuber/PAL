@@ -101,6 +101,4 @@ Then set `PAL_SEARXNG_URL` the same way.
 
 **JSON format not enabled** — Double-check `formats: [html, json]` in `settings.yml`. SearxNG disables JSON by default in newer versions.
 
-**All results filtered by allowlist** — Expected on first use. Edit `_config/allowlist.md` in your vault to add domains SearxNG returns that you trust.
-
 **Slow searches** — Disable engines you don't care about in `settings.yml`. Each enabled engine adds latency.

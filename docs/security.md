@@ -28,7 +28,8 @@ The retrieval client is an HTTP client that never touches the vault filesystem. 
 
 ## Web Fetch
 
-- Domain allowlist (`_config/allowlist.md`) gates web fetches in the chat-driven research pipeline (`propose_research` / `research_topic`)
+- PAL fetches only during a research run you approved (`propose_research` / `research_topic`). There is no domain allowlist on it: the pages come from the search results. `_config/pal/allowlist.md` applies only to agent_core's `fetch_url` tool, which PAL turns off
+- Private, loopback and reserved addresses are refused, for literal IPs and for names that resolve to them
 - Only `http` and `https` schemes are accepted
 - Redirects are not followed (prevents SSRF via open redirects to internal hosts)
 - Content-Type is validated and response size is capped (`PAL_FETCH_MAX_BYTES`)
