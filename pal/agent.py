@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from typing import AsyncIterator
 
 from agent_core.agent import Agent, HandlerContext
 from agent_core.boundary import generate_guid, wrap_untrusted
 from agent_core.compaction import ContextOverflowError
+from agent_core.inference import CompletionResult
 from agent_core.protocol import (
     ChatMessage,
     CommandMessage,
@@ -58,6 +60,12 @@ from pal.prompts.system import PAL_BASE_PROMPT
 from pal.tools.research import refusal_note, research_stopped
 
 logger = logging.getLogger(__name__)
+
+NO_ANSWER = (
+    "I couldn't produce an answer: the model's reply came back empty twice. "
+    "Nothing was lost, so you can ask me to continue."
+)
+CUT_OFF = "\n\n_(My reply was cut off at its length limit. Ask me to continue.)_"
 
 
 def _log_scan_failure(task: asyncio.Task) -> None:
@@ -287,6 +295,37 @@ class PALAgent(Agent):
             commit_callback=_commit_scratchpad,
         )
 
+    async def _never_blank(
+        self, completion: CompletionResult, messages: list[dict], model: str,
+        max_tokens: int, ctx: HandlerContext,
+    ) -> CompletionResult:
+        """Replace an empty reply, and mark one that was cut off.
+
+        A model that gets stuck thinking spends the whole reply limit on that
+        and returns no text. It gets one more try without thinking.
+        """
+        if completion.type != "text":
+            return completion
+        if not (completion.content or "").strip():
+            logger.warning(
+                "Empty reply after %s tokens, retrying without thinking",
+                completion.usage.completion_tokens if completion.usage else "unknown",
+            )
+            completion = await self.inference.complete(
+                messages, tools=self.tool_executor.schemas(), reasoning="off",
+                model=model, max_tokens=max_tokens,
+            )
+            self.record_usage(ctx.channel_id, completion.usage)
+            if completion.type != "text":
+                return completion
+            if not (completion.content or "").strip():
+                logger.warning("The retry was empty too")
+                return replace(completion, content=NO_ANSWER)
+        if completion.usage and completion.usage.completion_tokens >= max_tokens:
+            logger.warning("Reply cut off at %d tokens", max_tokens)
+            return replace(completion, content=completion.content + CUT_OFF)
+        return completion
+
     async def handle_other(self, msg, ctx: HandlerContext) -> None:
         """Route PAL-specific approval / batch-fallback messages.
 
@@ -451,6 +490,8 @@ class PALAgent(Agent):
                     max_tokens=max_reply_tokens,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
                 )
                 self.record_usage(ctx.channel_id, completion.usage)
+                completion = await self._never_blank(
+                    completion, messages, turn_model, max_reply_tokens, ctx)
                 if completion.type == "text":
                     response_text = completion.content or ""
                     if completion.reasoning:
@@ -473,6 +514,7 @@ class PALAgent(Agent):
                     return
                 tool_calls = completion.tool_calls
             else:
+                usage = None
                 async for item in self.inference.stream(
                     messages, tools=self.tool_executor.schemas(), reasoning=mode,
                     model=turn_model,
@@ -482,10 +524,8 @@ class PALAgent(Agent):
                         tool_calls = item
                         break
                     if isinstance(item, StreamEnd):
-                        # End-of-stream sentinel from agent_core 0.3.1+. Full
-                        # finish_reason handling lands in the deferred safety
-                        # fix; for now, treat as normal end-of-text.
                         self.record_usage(ctx.channel_id, item.usage)
+                        usage = item.usage
                         break
                     chunk = StreamChunkMessage(token=item)
                     writer.write(encode_message(chunk))
@@ -493,7 +533,14 @@ class PALAgent(Agent):
                     full_response.append(item)
 
                 if tool_calls is None:
-                    response_text = "".join(full_response)
+                    completion = await self._never_blank(
+                        CompletionResult(
+                            type="text", content="".join(full_response), usage=usage),
+                        messages, turn_model, max_reply_tokens, ctx)
+                    tool_calls = completion.tool_calls
+
+                if tool_calls is None:
+                    response_text = completion.content or ""
                     conv.add_assistant(response_text)
                     done = ResponseMessage(text=response_text)
                     writer.write(encode_message(done))
@@ -559,6 +606,8 @@ class PALAgent(Agent):
                     max_tokens=max_reply_tokens,  # stopgap: bound runaway loops; proper fix tracked in inference safety plan
                 )
                 self.record_usage(ctx.channel_id, completion.usage)
+                completion = await self._never_blank(
+                    completion, messages, turn_model, max_reply_tokens, ctx)
 
                 if completion.type == "text":
                     response_text = completion.content or ""
