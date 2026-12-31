@@ -320,3 +320,17 @@ async def test_a_bot_check_is_not_saved_as_a_source(tmp_path, title, text, statu
     source = await r._fetch_and_save("https://a.example/1", "topic")
     assert source.status == status and "&" not in source.title.replace(" & ", "")
     assert bool(list(tmp_path.rglob("*.md"))) == (status == "ok")
+
+
+async def test_notes_with_corrected_citations_are_indexed_too(tmp_path):
+    from pal.citations import NoteChanges
+    retrieval = AsyncMock()
+    retrieval.trigger_reindex.return_value = {"job_id": "j"}
+    retrieval.get_reindex_job.return_value = {"status": "done"}
+    r = Researcher(AsyncMock(), _ok_fetcher(), _no_model(), tmp_path, retrieval)
+    for name in ("s.md", "a.md", "b.md"):
+        (tmp_path / name).write_text("x")
+    both = NoteChanges(updated=("a.md",), stale=("a.md", "b.md"))
+    await r._index([SourceResult(url="u", title="t", changed=["s.md"], notes=both)])
+    retrieval.trigger_reindex.assert_awaited_once_with(
+        paths=[str((tmp_path / n).resolve()) for n in ("s.md", "a.md", "b.md")])

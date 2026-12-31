@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from agent_core.utils.fetcher import FetchError
 from pal.research_plan import Question, plan
 from pal.source_picker import fetchable_url, full_text_urls, pick_sources
+from pal.citations import NoteChanges
 from pal.sources import in_vault, save_chapters, save_source
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class SourceResult:
     path: str = ""  # vault-relative, once saved; a folder if saved by chapter
     files: list[str] = field(default_factory=list)  # the source files
     changed: list[str] = field(default_factory=list)  # those to index
+    notes: NoteChanges = field(default_factory=NoteChanges)  # corrected citations
     saved: str = ""  # "new" | "updated" | "unchanged"
     status: str = "ok"
     error: Optional[str] = None
@@ -132,7 +134,8 @@ class Researcher:
     async def _index(self, sources: list[SourceResult]) -> bool:
         """Index new sources and wait, so PAL can search them right away."""
         paths = [
-            str((self.vault_path / f).resolve()) for s in sources for f in s.changed
+            str((self.vault_path / f).resolve())
+            for f in dict.fromkeys(f for s in sources for f in (*s.changed, *s.notes.paths))
         ]
         size = sum(Path(p).stat().st_size for p in paths)
         wait = min(max(_INDEX_WAIT_SECONDS, size / _INDEX_BYTES_PER_SECOND), _INDEX_WAIT_MAX_SECONDS)
@@ -220,7 +223,7 @@ class Researcher:
         self._progress(f"Saved: {_short_url(url)}")
         return SourceResult(
             url=url, title=title, path=saved.path, saved=saved.status,
-            files=list(saved.files), changed=list(saved.changed),
+            files=list(saved.files), changed=list(saved.changed), notes=saved.notes,
         )
 
     async def _research_one(self, topic: str, depth: int, verbose: bool) -> ResearchResult:

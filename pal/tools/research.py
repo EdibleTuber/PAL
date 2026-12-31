@@ -108,6 +108,13 @@ def _format_research_report(report) -> str:
                     lines += [f"      source: {f}" for f in source.files]
                 else:
                     lines.append(f"    source: {source.path} ({_SAVED[source.saved]})")
+            if source.notes.updated:
+                lines.append(
+                    "    line numbers corrected in: " + ", ".join(source.notes.updated))
+            if source.notes.stale:
+                lines.append(
+                    "    lines cited in these notes have changed or are gone; tell the user: "
+                    + ", ".join(source.notes.stale))
             if source.error:
                 lines.append(f"    error: {source.error}")
         if not result.indexed:

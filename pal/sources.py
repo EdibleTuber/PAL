@@ -1,19 +1,20 @@
 """Sources: the full text of a web page or document part, unchanged, in sources/.
 
 Answers and notes cite sources by path and line, so a source file is only rewritten when
-the page's text has changed.
+the page's text has changed. The line numbers in notes are then corrected.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from agent_core.utils.frontmatter import parse_frontmatter, serialize_frontmatter
+from pal.citations import NoteChanges, update_citations
 from pal.pdf_structure import Chapter, chapter_filename
 
 SOURCES_DIR = "sources"
@@ -46,6 +47,7 @@ class SavedSource:
     status: str  # "new" | "updated" | "unchanged"
     files: tuple[str, ...] = ()    # every file of the document
     changed: tuple[str, ...] = ()  # those that are new or have new text
+    notes: NoteChanges = field(default_factory=NoteChanges)  # that cite changed lines
 
 
 def canonical_url(url: str) -> str:
@@ -87,10 +89,10 @@ def save_source(
     if not body.strip():
         raise SourceError(f"no text to save for {url}")
     rel = source_path(url)
-    status = _save(vault_path / rel, _web_meta(title or rel, canonical_url(url), topic), body)
+    status, notes = _save(vault_path, rel, _web_meta(title or rel, canonical_url(url), topic), body)
     return SavedSource(
         rel, status, files=(rel,),
-        changed=() if status == "unchanged" else (rel,),
+        changed=() if status == "unchanged" else (rel,), notes=notes,
     )
 
 
@@ -106,7 +108,7 @@ def save_chapters(
     before = {
         str(p.relative_to(vault_path)) for p in (vault_path / folder).glob("*.md")
     }
-    status = {}
+    status, notes = {}, NoteChanges()
     for number, chapter in enumerate(chapters, start=1):
         rel = f"{folder}/{chapter_filename(number, chapter.title)}"
         meta = {
@@ -118,11 +120,12 @@ def save_chapters(
             "section_number": number,
             "section_range": chapter.page_range,
         }
-        status[rel] = _save(vault_path / rel, meta, chapter.markdown.strip("\n"))
+        status[rel], cited = _save(vault_path, rel, meta, chapter.markdown.strip("\n"))
+        notes += cited
     changed = tuple(p for p, s in status.items() if s != "unchanged")
     gone = before - set(status)
     overall = "new" if not before else "updated" if changed or gone else "unchanged"
-    return SavedSource(folder, overall, tuple(status), changed)
+    return SavedSource(folder, overall, tuple(status), changed, notes)
 
 
 def _web_meta(title: str, url: str, topic: str) -> dict:
@@ -134,16 +137,20 @@ def _web_meta(title: str, url: str, topic: str) -> dict:
     }
 
 
-def _save(full: Path, meta: dict, body: str) -> str:
-    """Write the file unless its text is already there. Returns the status."""
-    status = "new"
-    if full.exists():
-        old, _ = parse_frontmatter(full.read_text())
-        if old.get("content_hash") == _digest(body):
-            return "unchanged"
-        status = "updated"
+def _save(vault_path: Path, rel: str, meta: dict, body: str) -> tuple[str, NoteChanges]:
+    """Write the file unless its text is already there.
+
+    Returns the status, and the notes corrected because the file changed.
+    """
+    full = vault_path / rel
+    if not full.exists():
+        write_source_file(full, meta, body)
+        return "new", NoteChanges()
+    old = full.read_text()
+    if parse_frontmatter(old)[0].get("content_hash") == _digest(body):
+        return "unchanged", NoteChanges()
     write_source_file(full, meta, body)
-    return status
+    return "updated", update_citations(vault_path, rel, old, full.read_text())
 
 
 def write_source_file(full: Path, meta: dict, text: str) -> None:
